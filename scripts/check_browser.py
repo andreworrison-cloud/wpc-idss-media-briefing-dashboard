@@ -288,6 +288,20 @@ def check(url):
         js("location.hash='aviation'")
         wait("!document.querySelector('[data-impact-pane=aviation]').hidden && document.querySelector('#detail-flight-map iframe')?.getBoundingClientRect().width<390", 'Aviation deep link on a phone')
         assert flight_map_fits() and js("return document.documentElement.scrollWidth<=392"), 'Phone displays the entire airport map without horizontal scrolling'
+        view('observations')
+        api(prefix+'/refresh',{})
+        wait("!document.querySelector('#observations-view').hidden && document.querySelector('#atlas.leaflet-container[data-zoom]')", 'First visit starts with the map hidden')
+        js("document.querySelector('#observations-view a[href=\"#reports-map\"]').click()")
+        wait("document.querySelector('#atlas').clientWidth>0 && document.querySelector('#atlas').dataset.product==='observations' && Number(document.querySelector('#atlas').dataset.zoom)<6", 'First map opening fits the contiguous U.S.')
+        select('region','WEST')
+        west_zoom=js("return Number(document.querySelector('#atlas').dataset.zoom)")
+        js("document.querySelector('#zoom-in').click()")
+        wait(f"Number(document.querySelector('#atlas').dataset.zoom)>{west_zoom}", 'West region zoom is applied')
+        region_view=js("const d=document.querySelector('#atlas').dataset;return [d.zoom,d.centerLat,d.centerLng]")
+        view('observations')
+        js("document.querySelector('#observations-view a[href=\"#reports-map\"]').click()")
+        wait("document.querySelector('#atlas').clientWidth>0", 'Return to storm reports')
+        assert js("const d=document.querySelector('#atlas').dataset;return [d.zoom,d.centerLat,d.centerLng]")==region_view, 'Later visits keep the chosen zoom and center'
         print('Verified map and briefing, source-scoped report groups, observations and pagination, quarter-step zoom, radar, winter, MPDs, outages, state brief and phone layout.')
     except Exception:
         if 'prefix' in locals():

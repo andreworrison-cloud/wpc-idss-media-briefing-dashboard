@@ -160,7 +160,7 @@ function syncControls() {
 }
 async function startMap() {
   try{
-    const {mountCommandMap,MAP_REGIONS}=await import('./command-map.js?v=20261209');
+    const {mountCommandMap,MAP_REGIONS}=await import('./command-map.js?v=20261209-map');
     if(MAP_REGIONS)$('region').innerHTML=Object.entries(MAP_REGIONS).map(([key,rec])=>option(key,rec.label||key)).join('');
     $('region').value='CONUS';
     map=mountCommandMap($('atlas'),{basemap:$('base-style').value,basemapControl:false,pointPanel:$('nearby-panel'),
