@@ -36,6 +36,21 @@ export function pointCountLabel(source,count) {
   const type=pointSources[source];
   return count+' '+(count===1?type?.one||'entry':type?.many||'entries');
 }
+function groupTooltip(records,anchor) {
+  const counts=pointCounts(records);
+  const weather=[...counts.keys()].every(s=>s==='LSR'||s==='PNS');
+  const title=counts.size===1?pointCountLabel(anchor.source,records.length):
+    records.length+(weather?' nearby storm observations':' nearby entries');
+  const types=[...new Set(records.map(p=>p.measure||POINT_LABELS[p.cat]).filter(Boolean))];
+  const times=records.map(p=>Date.parse(p.observedAt)).filter(Number.isFinite);
+  const lines=[];
+  if(counts.size>1)lines.push([...counts].map(([s,n])=>pointCountLabel(s,n)).join(' · '));
+  if(anchor.place)lines.push('Marker near '+anchor.place);
+  if(types.length)lines.push(types.slice(0,3).join(' · ')+(types.length>3?' +'+(types.length-3)+' more':''));
+  if(times.length)lines.push('Latest observation '+utc(Math.max(...times)));
+  lines.push('Select to browse this group.');
+  return {kind:'Map group',title,lines};
+}
 const human=v=>String(v||'').replace(/[_-]+/g,' ');
 function categoryOf(raw) {
   if(POINT_COLORS[raw.category])return raw.category;
@@ -50,14 +65,15 @@ export function reportPoint(r) {
   const lat=r.latitude??r.lat, lon=r.longitude??r.lon;
   if(!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>85||Math.abs(lon)>180)return null;
   const source=r.sourceType||'LSR', cat=categoryOf(r), val=r.value??r.magnitude;
-  const measurement=val==null?'':textValue(val)+' '+textValue(r.unit);
+  const measurement=Number.isFinite(val)&&r.unit?val+' '+r.unit:'';
   const place=[r.place||r.city||r.location,r.state].filter(Boolean).join(', ');
   const phenomenon=r.phenomenon||r.title||POINT_LABELS[cat];
-  const value=r.trace?'Trace':measurement.trim(), knownQ=r.qualifier&&!/^(unknown|not reported)$/i.test(r.qualifier)?r.qualifier:'';
-  const label=r.label||phenomenon, head=value?value+' · '+phenomenon:label;
+  const value=r.trace?'Trace':measurement, knownQ=r.qualifier&&!/^(unknown|not reported)$/i.test(r.qualifier)?r.qualifier:'';
+  const label=r.label||phenomenon, head=value?(/estimated/i.test(knownQ)?'Estimated ':'')+value+' · '+phenomenon:label;
   const duration=r.durationHours??r.accumulation_hours;
   const lines=[place,r.verificationNote,(r.observedAt||r.valid)?'Observed '+utc(r.observedAt||r.valid):'Observation time unavailable',
     [source==='PNS'?'Public Information Statement':'Local Storm Report',r.office||r.wfo].filter(Boolean).join(' · '),
+    !value?'No amount reported':'',
     Number.isFinite(duration)?duration+' h accumulation':r.periodLabel,
     [r.measurementType&&human(r.measurementType),knownQ&&human(knownQ)].filter(Boolean).join(' · '),
     (r.issuedAt||r.issued)?'Issued '+utc(r.issuedAt||r.issued):'',
@@ -92,6 +108,13 @@ export function decorate(L,layer,info,opts={}) {
   layer.on('click',()=>opts.onDetail?.(info));
   return layer;
 }
+export function mapAmount(info) {
+  if(!info.value || (info.record && !eligibleReport(info.record)))return '';
+  // Keep a source's explicit zero or trace. An unqualified number cannot be a measurement label.
+  const value=textValue(info.value).trim();
+  if(value!=='Trace' && (!/\d/.test(value)||!/[a-z°%]/i.test(value)))return '';
+  return (/estimated/i.test(info.qualifier||'')?'≈':'')+value;
+}
 export function pointIcon(L,doc,info,count=1,showValue=false) {
   const span=doc.createElement('span');span.className='idss-glyph';
   span.style.setProperty('--glyph-color',info.color||POINT_COLORS[info.cat]||POINT_COLORS.effect);
@@ -99,10 +122,16 @@ export function pointIcon(L,doc,info,count=1,showValue=false) {
   const body=doc.createElement('span');body.className='idss-glyph-shape';
   body.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'+(SVGS[info.cat]||SVGS.effect)+'</svg>';
   span.append(body);
-  if(count>1||showValue&&info.value){const tag=doc.createElement('small');tag.className='idss-glyph-count';tag.textContent=count>1?String(count):info.value;span.append(tag);}
+  const isGroup=count>1;
+  const label=isGroup?'×'+count:showValue?mapAmount(info):'';
+  if(label){
+    const tag=doc.createElement('small');
+    tag.className=isGroup?'idss-glyph-count':'idss-glyph-amount';
+    tag.textContent=label;tag.setAttribute('aria-hidden','true');span.append(tag);
+  }
   return L.divIcon({html:span,className:'idss-marker',iconSize:[22,22],iconAnchor:[11,11],popupAnchor:[0,-9],tooltipAnchor:[0,-5]});
 }
-export function observationsOnMap(L,map,target,rows,{onDetail,onInspect,doc=document}={}) {
+export function observationsOnMap(L,map,target,rows,{onDetail,onInspect,showAmounts=false,doc=document}={}) {
   const zoom=map.getZoom(), box=map.getBounds().pad(.15), buckets=new Map(), index=new Map();
   const width=map.getSize().x<600?32:zoom<5?31:26;
   const clusters=[];
@@ -128,15 +157,15 @@ export function observationsOnMap(L,map,target,rows,{onDetail,onInspect,doc=docu
   }
   for(const {records} of clusters){
     const first=records.find(r=>eligibleReport(r.record))||records[0],more=records.length-1,at=L.latLng(first.lat,near(first.lon));
-    const groups=more?[...pointCounts(records)].map(([s,n])=>pointCountLabel(s,n)):[];
-    const info=more?{...first,kind:groups.length===1?groups[0]:records.length+' nearby entries',
-      title:first.title,lines:[...(groups.length>1?[groups.join(' · ')]:[]),...first.lines].filter(Boolean)}:first;
-    const marker=L.marker(at,{icon:pointIcon(L,doc,first,records.length,zoom>=6.2),alt:info.title,title:'',keyboard:true,autoPanOnFocus:false,pane:'idss-points',
+    const info=more?groupTooltip(records,first):first;
+    const weather=first.source==='LSR'||first.source==='PNS';
+    const marker=L.marker(at,{icon:pointIcon(L,doc,first,records.length,weather?showAmounts:zoom>=6.2),alt:info.title,title:'',keyboard:true,autoPanOnFocus:false,pane:'idss-points',
       zIndexOffset:more?Math.min(30,more):0}).addTo(target);
     decorate(L,marker,info,{document:doc,onDetail,sticky:false,onInspect:onInspect&&((origin)=>onInspect(records,first,origin))});
     const el=marker.getElement();
     if(el){
-      el.setAttribute('aria-label',[more?'Browse '+groups.join(', '):info.source,info.title,info.place!==info.title?info.place:''].filter(Boolean).join(', '));
+      el.setAttribute('aria-label',more?['Browse '+info.title,...info.lines.slice(0,-1)].join(', '):
+        [pointSources[first.source]?.one||first.source,first.title,first.place!==first.title?first.place:''].filter(Boolean).join(', '));
       el.dataset.observationId=String(first.id||'');el.dataset.pointCount=String(records.length);
       if(onInspect){
         el.setAttribute('aria-controls','nearby-panel');

@@ -1,5 +1,5 @@
 import {readRelease,recoverRelease} from './release.js';
-import {mountOverview} from './overview.js?v=20261127-air';
+import {mountOverview} from './overview.js?v=20261209';
 import {mountImpactStrip} from './impact-strip.js';
 import {mountFocusDesk} from './focus-desk.js';
 import {currentRadar} from './browser-radar.js';
@@ -8,7 +8,7 @@ import {exposureRecords,currentGroundReports,impactNames} from './impact-logic.j
 import {inkFor} from './hazard-palette.js';
 import {officeCodes} from './offices.js';
 import {labels,refs,safeURL,isoTime,dayName,readable,moduleState,activeDay,activeOutlook,currentAlerts,priorities,messageState,population,makeBrief,parseScope} from './logic.js';
-import {mountObservationDesk,appendObservedBrief,reportPresentation} from './observed-graphics.js';
+import {mountObservationDesk,appendObservedBrief,reportPresentation} from './observed-graphics.js?v=20261209';
 
 const $ = id=>document.getElementById(id);
 const esc = value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -131,6 +131,15 @@ function syncControls() {
   $('winter-control').hidden=product!=='winter'; $('observation-control').hidden=product!=='observations';
   if($('map-point-controls')){
     const reports=product==='observations',ground=product==='ground';
+    const aviation=product==='aviation';
+    const weather=reports||(!ground&&!aviation&&product!=='power'&&$('show-reports').checked);
+    $('report-marker-key').hidden=!weather&&!ground&&!aviation;
+    const gauges=ground&&groundSource!=='LSR';
+    $('marker-group-meaning').textContent=ground?({all:'4 nearby entries',NWPS:'4 nearby gauges',LSR:'4 nearby impact reports'})[groundSource]:aviation?'4 airport notices':'4 reports at this zoom';
+    $('marker-amount-control').hidden=!weather;
+    $('marker-amount-key').hidden=!weather&&!gauges&&!aviation;
+    $('marker-amount-example').textContent=gauges?'7 ft':aviation?'30 min':'2 in';
+    $('marker-amount-meaning').textContent=gauges?'Single gauge reading':aviation?'Reported delay':'Single reported amount';
     $('map-point-controls').hidden=!reports&&!ground;
     $('weather-point-sources').hidden=!reports;$('ground-point-sources').hidden=!ground;
     $('map-report-window').hidden=!reports;$('map-report-hours').value=$('report-hours').value;
@@ -151,7 +160,7 @@ function syncControls() {
 }
 async function startMap() {
   try{
-    const {mountCommandMap,MAP_REGIONS}=await import('./command-map.js?v=20261127');
+    const {mountCommandMap,MAP_REGIONS}=await import('./command-map.js?v=20261209');
     if(MAP_REGIONS)$('region').innerHTML=Object.entries(MAP_REGIONS).map(([key,rec])=>option(key,rec.label||key)).join('');
     $('region').value='CONUS';
     map=mountCommandMap($('atlas'),{basemap:$('base-style').value,basemapControl:false,pointPanel:$('nearby-panel'),
@@ -165,15 +174,17 @@ function updateMap(newBoard=false) {
   const pick=board?selectedExposure(board):{};
   const query={product,powerMode:({auto:'auto',state:'states',county:'counties'})[powerLevel()],reportHours:Number($('report-hours').value)||48, layers:{reports:$('show-reports').checked,alerts:$('show-alerts').checked,mpds:$('show-mpds').checked,radar:$('show-radar').checked,counties:$('show-counties').checked},observation:$('map-observation').value,source:$('report-source').value||'all',winterLayer:$('winter-layer').value||'winter_alerts',radarFrame:frame,exposureRecord:pick.record||null,exposureBand:pick.band||null,exposureState:pick.state||''};
   query.groundSource=groundSource;query.briefingFocus=product==='radar'?focusDesk.mapContext():null;
+  query.showReportAmounts=$('show-report-amounts').checked;
   if(newBoard||!board)query.board=board;
   map.update(query);
 }
 function showMap(name, scroll=false) {
   if(![...$('product').options].some(o=>o.value===name))return;
+  if(location.hash==='#reports-map' && name!=='observations')history.replaceState(null,'','#board');
   if(name!==product){stopLoop();$('map-detail').hidden=true;for(const key of [...notices.keys()])if(key!=='basemap')notices.delete(key);$('map-notice').textContent=[...notices.values()].join(' ');}
   if(scroll)navigate('board');
   product=name;$('product').value=name;updateMap();
-  const titles={radar:'U.S. hazard map',winter:'Winter weather',mpd:'Mesoscale Precipitation Discussions',alerts:'NWS watches, warnings and advisories',observations:'Measured weather reports',outlook:'Days 3–7 hazards',power:'Utility outages',aviation:'FAA airport notices',ground:'Ground impacts',exposure:'Resident exposure'};
+  const titles={radar:'U.S. hazard map',winter:'Winter weather',mpd:'Mesoscale Precipitation Discussions',alerts:'NWS watches, warnings and advisories',observations:'Storm reports and observations',outlook:'Days 3–7 hazards',power:'Utility outages',aviation:'FAA airport notices',ground:'Ground impacts',exposure:'Resident exposure'};
   $('map-heading').textContent=titles[name]||('Day '+name.slice(3)+' excessive rainfall');
   if(scroll)requestAnimationFrame(()=>{$('map-stage').scrollIntoView({block:'start'});});
 }
@@ -262,7 +273,7 @@ $('product').onchange=e=>{showMap(e.target.value);closeLayers();};
 $('region').onchange=e=>map?.region(e.target.value);
 $('zoom-in').onclick=()=>map?.zoomBy(.5);$('zoom-out').onclick=()=>map?.zoomBy(-.5);
 $('map-power-level').onchange=e=>{setPowerLevel(e.target.value);if($('outage-level'))$('outage-level').value=powerLevel();updateMap();};
-for(const id of ['show-reports','show-alerts','show-mpds','show-radar','show-counties','winter-layer','map-observation','report-source','report-hours'])$(id).addEventListener('change',()=>updateMap());
+for(const id of ['show-reports','show-report-amounts','show-alerts','show-mpds','show-radar','show-counties','winter-layer','map-observation','report-source','report-hours'])$(id).addEventListener('change',()=>updateMap());
 $('radar-frame').onchange=e=>{stopLoop();frame=Number(e.target.value);frameStamp=radarFrames()[frame]?.valid_time||null;updateMap();};
 $('radar-loop').onclick=()=>{
   if(loop){stopLoop();return;}const frames=radarFrames();if(frames.length<2)return;
@@ -359,7 +370,10 @@ function route() {
   settings.open=false;
   if(view==='board')map?.invalidateSize();
   if(view==='brief')renderBrief();
-  if(hash!=='main')window.scrollTo({top:0});
+  if(hash==='reports-map'){
+    showMap('observations');
+    requestAnimationFrame(()=>$('map-stage').scrollIntoView({block:'start'}));
+  }else if(hash!=='main')window.scrollTo({top:0});
 }
 function navigate(view) {
   if(!views.has(view)&&view!=='aviation')return;

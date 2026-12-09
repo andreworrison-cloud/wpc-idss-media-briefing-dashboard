@@ -1,7 +1,7 @@
 import {ASSET_ROOT,MAP_REGIONS,geometryNear,mountBase,BASEMAP_CHOICES} from './geographic-base.js';
-import {utc,detailNode,decorate,observationsOnMap,reportPoint,POINT_COLORS,POINT_LABELS} from './map-points.js?v=20261127';
-import {mountPointBrowser} from './point-browser.js';
-import {collectionState} from './observed-graphics.js?v=20261127';
+import {utc,detailNode,decorate,observationsOnMap,pointCounts,reportPoint,POINT_COLORS,POINT_LABELS} from './map-points.js?v=20261209';
+import {mountPointBrowser} from './point-browser.js?v=20261209';
+import {collectionState,reportWindowEnd,sourceCountsLabel} from './observed-graphics.js?v=20261209';
 import {activeDay,activeWinter,activeOutlook,currentAlerts,currentReports,moduleState,refs} from './logic.js';
 import {activeAirEvents,currentRivers,currentGroundReports,exposureRecords,gaugeColors,impactNames,links} from './impact-logic.js';
 import {ERO_COLORS,ERO_OUTLINES,WSSI_COLORS,EXTENDED_COLORS,alertStyle,inkFor} from './hazard-palette.js';
@@ -97,7 +97,7 @@ export function mountCommandMap(container,options={}) {
   makePanes(map);
   const scene=L.layerGroup().addTo(map), reportsLayer=L.layerGroup().addTo(map), selectedLayer=L.layerGroup().addTo(map);
   const briefingLayer=L.layerGroup().addTo(map),warningsLayer=L.layerGroup().addTo(map);
-  const state={board:null,briefingFocus:null,product:'ero1',reportHours:48,observation:'all',source:'all',groundSource:'all',winterLayer:'wssi_d1_3',radarFrame:null,
+  const state={board:null,briefingFocus:null,product:'ero1',reportHours:48,showReportAmounts:false,observation:'all',source:'all',groundSource:'all',winterLayer:'wssi_d1_3',radarFrame:null,
     layers:{alerts:false,reports:true,radar:false,winter:false,mpds:true,counties:false}};
   let dead=false,ref=null,points=[],pointIndex=new Map(),pointTimer,autopanning=false,selectionEpoch=0,legendSerial='',lastLegend=null;
   let countyLayer=null,countyEpoch=0,countyRenderer=null;
@@ -508,7 +508,7 @@ export function mountCommandMap(container,options={}) {
       p?.value);
     const ids=new Set(featured.map(r=>r.id));
     // Place the representative observation at its exact reported coordinate in each group.
-    pointIndex=observationsOnMap(L,map,reportsLayer,[...featured,...(ids.size?points.filter(p=>!ids.has(p.id)):points)],{onDetail:options.onDetail,onInspect:browser&&inspect,doc});
+    pointIndex=observationsOnMap(L,map,reportsLayer,[...featured,...(ids.size?points.filter(p=>!ids.has(p.id)):points)],{onDetail:options.onDetail,onInspect:browser&&inspect,showAmounts:state.showReportAmounts,doc});
     if(featured.length)drawReportLabels(featured,occupied,selection.reportScope);
     if(held!=null)focusMarker(held);
   }
@@ -594,14 +594,17 @@ export function mountCommandMap(container,options={}) {
     if((prod==='observations'||prod==='evidence'||prod==='reports'||l.reports)&&!['ground','aviation'].includes(prod)&&!isPower(prod)){
       const ob=state.observations||weather.observations;const hours=Math.max(1,Math.min(Number(state.reportHours)||48,Number(ob?.periodHours)||24));let rows=[];
       const current=ob?currentReportCollection(ob,now):['ok','current','partial'].includes(moduleState(board,'reports',now));
-      if(ob){const cutoff=now-hours*3600000;rows=current?asFeatures(ob).filter(v=>{const t=Date.parse(v.observedAt||v.valid);return Number.isFinite(t)&&t>=cutoff&&t<=now;}):[];}
+      const end=reportWindowEnd(ob,now),cutoff=end-hours*3600000;
+      if(ob){rows=current?asFeatures(ob).filter(v=>{const t=Date.parse(v.observedAt||v.valid);return Number.isFinite(t)&&t>=cutoff&&t<=end;}):[];}
       else rows=currentReports(board,hours,now);
       points=rows.map(reportPoint).filter(p=>p&&(state.observation==='all'||p.cat===state.observation)&&(state.source==='all'||p.source===state.source));
       const cats=new Set(points.map(v=>v.cat));
       for(const cat of cats)items.push(key(POINT_LABELS[cat],POINT_COLORS[cat],cat));
       if(prod==='observations'||prod==='evidence'||prod==='reports'){
-        const withoutLocation=(ob?.unlocated||[]).filter(v=>(state.observation==='all'||v.category===state.observation)&&(state.source==='all'||v.sourceType===state.source)&&Date.parse(v.observedAt||v.valid)>=now-hours*3600000&&Date.parse(v.observedAt||v.valid)<=now).length;
-        notes.push(current?points.length+' mapped observations in the past '+hours+' hours.'+(withoutLocation?' '+withoutLocation+' additional records have location text only.':'')+(ob?.status==='partial'?' Partial bulletin coverage.':''):'Current storm-report data unavailable.');
+        const withoutLocation=(ob?.unlocated||[]).filter(v=>(state.observation==='all'||v.category===state.observation)&&(state.source==='all'||v.sourceType===state.source)&&Date.parse(v.observedAt||v.valid)>=cutoff&&Date.parse(v.observedAt||v.valid)<=end).length;
+        const counts=pointCounts(points),source=state.source==='all'&&!ob?'LSR':state.source;
+        const mapped=sourceCountsLabel(counts.get('LSR')||0,counts.get('PNS')||0,source,ob?.sources);
+        notes.push(current?'Mapped nationwide, '+hours+' h through '+utc(end)+' · '+mapped+'.'+(withoutLocation?' '+fmt(withoutLocation)+' additional records have location text only.':'')+(ob?.status==='partial'?' Partial bulletin coverage.':''):'Current storm-report data unavailable.');
       }
     }
     points=points.filter(p=>Number.isFinite(p.lat)&&Number.isFinite(p.lon));drawPoints();browser?.refresh(points);

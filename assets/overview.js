@@ -1,7 +1,7 @@
 import {activeAirEvents, currentGroundReports, currentRivers, freshImpact, recent} from './impact-logic.js';
 import {gaugeTally} from './impact-strip.js';
 import {outageBand, OUTAGE_LEGEND, sectionStatus} from './outage-layer.js';
-import {availableRows, timeBins} from './observed-graphics.js';
+import {availableRows,reportWindowEnd,sourceCountsLabel,timeBins} from './observed-graphics.js?v=20261209';
 import {safeURL} from './logic.js';
 import {inkFor} from './hazard-palette.js';
 import {mountForecastPreviews} from './forecast-previews.js';
@@ -195,20 +195,21 @@ function groundBoard(el,reports,now){
   el.append(sourceLine([partial?'Partial report inventory':'One report can describe several impacts',stamp(reports.asOf)].filter(Boolean).join(' · ')));
 }
 function reportHistogram(el,obs,now){
-  el.replaceChildren();const end=Date.parse(obs?.asOf||obs?.checkedAt);
+  el.replaceChildren();const end=reportWindowEnd(obs,now);
   if(!recent(obs?.asOf||obs?.checkedAt,now,75)||!['current','ok','partial','none'].includes(obs?.status)){
     el.append(muted('National LSR/PNS reporting history unavailable.'));return;
   }
-  const bins=timeBins(availableRows(obs,now),end,48), totals=bins.reduce((t,b)=>[t[0]+b.LSR,t[1]+b.PNS],[0,0]);
+  const hours=Math.min(48,Number(obs.periodHours)||48);
+  const bins=timeBins(availableRows(obs,now),end,hours), totals=bins.reduce((t,b)=>[t[0]+b.LSR,t[1]+b.PNS],[0,0]);
   const top=Math.max(1,...bins.map(b=>b.LSR+b.PNS));const label=node('div','pulse-label');
-  label.append(node('h4','','Available U.S. reports · past 48 h'),node('span','lsr-label',number.format(totals[0])+' LSR'),node('span','pns-label',number.format(totals[1])+' PNS'));
+  label.append(node('h4','','U.S. report counts · past '+hours+' h'),node('span','lsr-label',sourceCountsLabel(totals[0],0,'LSR',obs.sources)),node('span','pns-label',sourceCountsLabel(0,totals[1],'PNS',obs.sources)));
   const bars=node('div','pulse-bars');
   for(const b of bins){
-    const cell=node('div','pulse-bin');cell.title=dateTime.format(b.start)+'–'+clock.format(b.end)+' UTC · '+b.LSR+' LSR · '+b.PNS+' PNS';cell.setAttribute('aria-label',cell.title);
+    const cell=node('div','pulse-bin');cell.title=dateTime.format(b.start)+'–'+clock.format(b.end)+' UTC · '+sourceCountsLabel(b.LSR,b.PNS);cell.setAttribute('aria-label',cell.title);
     for(const [kind,n] of [['lsr',b.LSR],['pns',b.PNS]]){const bar=node('i',kind);bar.style.height=(100*n/top)+'%';cell.append(bar);}bars.append(cell);
   }
   const axis=node('div','chart-axis');
-  axis.append(node('span','',dateTime.format(bins[0].start)+' UTC'),node('span','','4-hour intervals'),node('span','',dateTime.format(end)+' UTC'));
+  axis.append(node('span','',dateTime.format(bins[0].start)+' UTC'),node('span','',hours/12+'-hour intervals'),node('span','',dateTime.format(end)+' UTC'));
   el.append(label,bars,axis);if(obs.status==='partial'||obs.truncated)el.append(sourceLine('Available reports · Partial inventory'));
 }
 export function mountOverview(onForecast){
