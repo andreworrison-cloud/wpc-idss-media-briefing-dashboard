@@ -69,6 +69,7 @@ def check(url):
             """)
             if not size: return
             wait("!document.querySelector('#nearby-panel').hidden && document.querySelector('#nearby-panel .nearby-row')", 'Nearby observation list')
+            assert js("return [...document.querySelectorAll('#atlas .idss-glyph-count')].every(b=>b.textContent==='×'+b.closest('[data-point-count]').dataset.pointCount)"), 'Count badges always state the size of the mapped group'
             assert not js("return !!document.querySelector('#atlas .leaflet-popup')"), 'Selecting a group leaves the map free of a popup'
             dimensions=js("""
                 const p=document.querySelector('#nearby-panel'), r=p.getBoundingClientRect();
@@ -220,12 +221,16 @@ def check(url):
         click_product('mpd')
         wait("/discussion|MPD/i.test(document.querySelector('#map-foot').textContent)", 'MPD status, including quiet periods')
         click_product('observations')
+        assert js("return !document.querySelector('#report-marker-key').hidden && !document.querySelector('#show-report-amounts').checked && !document.querySelector('#atlas .idss-glyph-amount')"), 'Report counts are the default map labels'
         if js("return qaWeather.observations.features?.length>0"):
             wait("document.querySelector('[data-testid=idss-report-glyph]')", 'Observation map symbols')
             js("const e=document.querySelector('#atlas [data-observation-id]'); e.dispatchEvent(new MouseEvent('mouseover',{bubbles:true,clientX:100,clientY:100}));")
-            wait("document.querySelector('[data-testid=idss-geo-tooltip]')?.textContent.includes('UTC')", 'Observation hover includes time and location')
-            wait("/Local Storm Report|Public Information Statement/i.test(document.querySelector('[data-testid=idss-geo-tooltip]').textContent)", 'Report source on hover')
+            wait("document.querySelector('[data-testid=idss-geo-tooltip]')?.textContent.includes('UTC')", 'Observation or group time on hover')
+            wait("/local storm report|public information statement|PNS observation/i.test(document.querySelector('[data-testid=idss-geo-tooltip]').textContent)", 'Report source on hover')
             snap('observation-hover')
+            js("document.querySelector('#show-report-amounts').click()")
+            assert js("return [...document.querySelectorAll('#atlas .idss-glyph-amount')].every(b=>b.closest('[data-point-count]').dataset.pointCount==='1' && /[a-z°]/i.test(b.textContent))"), 'Magnitude labels belong to single measurements with units or a trace'
+            js("document.querySelector('#show-report-amounts').click()")
             browse_group()
             js("document.querySelector('[data-map-source=PNS]').click()")
             wait("document.querySelector('#report-source').value==='PNS' && [...document.querySelectorAll('#atlas [data-observation-id]')].every(e=>!e.getAttribute('aria-label').includes('local storm report'))", 'PNS source selection applies to the map and the observation table')
@@ -277,6 +282,9 @@ def check(url):
         js("document.querySelector('#weather-point-sources button').click()")
         select('map-report-hours','48')
         browse_group(phone=True)
+        view('observations')
+        js("document.querySelector('#observations-view a[href=\"#reports-map\"]').click()")
+        wait("location.hash==='#reports-map' && !document.querySelector('#board-view').hidden && document.querySelector('#atlas').dataset.product==='observations' && !document.querySelector('#report-marker-key').hidden", 'Direct storm-report map on a phone')
         js("location.hash='aviation'")
         wait("!document.querySelector('[data-impact-pane=aviation]').hidden && document.querySelector('#detail-flight-map iframe')?.getBoundingClientRect().width<390", 'Aviation deep link on a phone')
         assert flight_map_fits() and js("return document.documentElement.scrollWidth<=392"), 'Phone displays the entire airport map without horizontal scrolling'

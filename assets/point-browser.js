@@ -1,4 +1,4 @@
-import {pointCounts,pointCountLabel,pointKey,pointSources,utc} from './map-points.js?v=20261127';
+import {mapAmount,pointCounts,pointCountLabel,pointKey,pointSources,utc} from './map-points.js?v=20261209';
 import {safeURL} from './logic.js';
 
 const pageSize=4;
@@ -41,9 +41,32 @@ function link(href,label) {
 function issueNote(p) {
   return p.verificationNote||(p.record?.eligibleForBrief===false?'Excluded from briefing highlights.':'');
 }
-function what(p) {
-  const q=p.qualifier;
-  return [p.value,p.measure||p.title,p.period,q&&!/^(reported|trace)$/i.test(q)?q:''].filter(Boolean).join(' · ');
+export function recentMeasurements(points) {
+  // One actual observation per measurement type. Keep its own place, time, units and period.
+  const seen=new Set(),result=[];
+  for(const p of newestFirst(points)){
+    if((p.source!=='LSR'&&p.source!=='PNS')||!mapAmount(p)||!Number.isFinite(Date.parse(p.observedAt)))continue;
+    const type=p.record?.measurementType||p.measure;
+    if(!type||seen.has(type))continue;
+    seen.add(type);result.push(p);
+    if(result.length===3)break;
+  }
+  return result;
+}
+function measurementHighlights(points) {
+  const recent=recentMeasurements(points);
+  if(!recent.length)return null;
+  const box=element('section','nearby-highlights');
+  box.setAttribute('aria-label','Recent reported amounts');
+  box.append(element('h4','','Recent reported amounts'),element('p','','Latest observation for up to three measurement types'));
+  for(const p of recent){
+    const b=button('read','',pointKey(p));b.className='nearby-highlight';
+    const name=element('span','highlight-hazard',p.measure||p.title);
+    const value=element('strong','highlight-value',mapAmount(p));
+    const stamp=element('small','highlight-context',[p.place,p.source,utc(p.observedAt),p.period,/estimated/i.test(p.qualifier||'')?'Estimated':''].filter(Boolean).join(' · '));
+    b.style.setProperty('--reading-color',p.color);b.append(name,value,stamp);box.append(b);
+  }
+  return box;
 }
 function rowFor(p) {
   const row=button('read','',pointKey(p));row.className='nearby-row';
@@ -52,9 +75,11 @@ function rowFor(p) {
   const stamp=utc(p.observedAt)||utc(p.issuedAt);
   if(stamp)top.append(element('span','',(p.observedAt?'':'Issued ')+stamp));
   const place=element('strong','nearby-place',p.place||p.title);
-  const observation=element('span','nearby-measure',what(p));
+  const observation=element('span','nearby-measure',[p.measure||p.title,p.period,p.qualifier&&!/^(reported|trace)$/i.test(p.qualifier)?p.qualifier:''].filter(Boolean).join(' · '));
   const cue=element('i','nearby-swatch');cue.style.backgroundColor=p.color||'var(--muted)';cue.setAttribute('aria-hidden','true');
   observation.prepend(cue);row.append(top,place,observation);
+  if(p.value)row.append(element('strong','nearby-row-value',p.value));
+  else if(p.source==='LSR'||p.source==='PNS')row.append(element('small','nearby-no-amount','No amount reported'));
   if(issueNote(p))row.append(element('span','nearby-caution','Verification note'));
   return row;
 }
@@ -69,7 +94,7 @@ function detailFor(p) {
   const fields=element('dl','nearby-fields');
   const values=[['Source',[sourceNames[p.source]||p.source,p.office].filter(Boolean).join(' · ')],
     ['Station',p.stationId],['County / parish',p.county],['Observed',utc(p.observedAt)],['Issued',utc(p.issuedAt)],['Period',p.period],
-    ['Qualifier',p.qualifier],['Hazard',p.hazard],['Reported impacts',p.impacts],['Notice',p.noticeDetail]];
+    ['Qualifier',p.qualifier],['Amount',!p.value&&(p.source==='LSR'||p.source==='PNS')?'No amount reported':''],['Hazard',p.hazard],['Reported impacts',p.impacts],['Notice',p.noticeDetail]];
   for(const [label,value] of values)if(value)fields.append(element('dt','',label),element('dd','',value));
   box.append(fields);const note=issueNote(p);if(note)box.append(element('p','nearby-caution',note));
   const actions=element('div','nearby-actions');
@@ -96,6 +121,10 @@ export function mountPointBrowser(panel,{pin,fit,restore,clear}) {
     const shown=matchingPoints(rows,filter,query);
     page=Math.max(0,Math.min(page,Math.ceil(shown.length/pageSize)-1));
     const offset=page*pageSize,list=element('ol','nearby-rows');list.start=offset+1;
+    if(shown.length>1){
+      const highlights=measurementHighlights(shown);
+      if(highlights)results.append(highlights);
+    }
     for(const p of shown.slice(offset,offset+pageSize)){
       const li=element('li');li.append(rowFor(p));list.append(li);
     }

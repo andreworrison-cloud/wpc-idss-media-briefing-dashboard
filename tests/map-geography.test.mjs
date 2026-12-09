@@ -3,8 +3,8 @@ import {existsSync,readFileSync} from 'node:fs';
 import test from 'node:test';
 const root=existsSync(new URL('./geographic-base.js',import.meta.url))?new URL('./',import.meta.url):new URL('../assets/',import.meta.url);
 const {geometryNear,MAP_REGIONS,BASEMAP_CHOICES}=await import(new URL('geographic-base.js',root));
-const {reportPoint,pointCounts,pointCountLabel,pointKey,observationsOnMap}=await import(new URL('map-points.js',root));
-const {matchingPoints,newestFirst}=await import(new URL('point-browser.js',root));
+const {reportPoint,pointCounts,pointCountLabel,pointKey,pointIcon,observationsOnMap}=await import(new URL('map-points.js',root));
+const {matchingPoints,newestFirst,recentMeasurements}=await import(new URL('point-browser.js',root));
 
 test('an Aleutian polygon and interior ring remain local across the date line',()=>{
   const input={type:'Polygon',coordinates:[
@@ -62,6 +62,36 @@ test('a cluster opens every source entry once even when a later record supplies 
   assert.equal(marker.getElement().dataset.pointCount,'3');
   assert.deepEqual([...pointCounts(rows)].map(([s,n])=>pointCountLabel(s,n)),['1 local storm report','1 PNS observation','1 river gauge']);
   assert.equal(pointCountLabel('NWPS',4),'4 river gauges');
+});
+
+test('counts and magnitudes have distinct labels at every zoom, including traces and narrative reports',()=>{
+  const doc={createElement:()=>({children:[],dataset:{},style:{setProperty(){}},setAttribute(){},append(item){this.children.push(item);}})};
+  const L={divIcon:options=>options};
+  const row={sourceType:'LSR',label:'Snowfall',value:4,unit:'in',qualifier:'Estimated',latitude:40,longitude:-100};
+  const badge=(r,count,show)=>pointIcon(L,doc,reportPoint(r),count,show).html.children[1];
+  for(const show of [true,false]){
+    assert.equal(badge(row,4,show).textContent,'×4');
+    assert.equal(badge(row,4,show).className,'idss-glyph-count');
+  }
+  assert.equal(badge(row,1,false),undefined);
+  assert.equal(badge(row,1,true).textContent,'≈4 in');
+  assert.equal(badge(row,1,true).className,'idss-glyph-amount');
+  assert.equal(badge({...row,value:0,qualifier:'Measured'},1,true).textContent,'0 in');
+  assert.equal(badge({...row,value:null,trace:true,qualifier:'Trace'},1,true).textContent,'Trace');
+  for(const change of [{value:null},{unit:null},{verificationStatus:'conflicting'}])assert.equal(badge({...row,...change},1,true),undefined);
+});
+
+test('group highlights select actual recent reports separately by measurement type, with each observation time and period',()=>{
+  const row={id:'wind',sourceType:'LSR',label:'Wind gust',measurementType:'windGust',unit:'mph',value:49,latitude:40,longitude:-100,observedAt:'2026-12-09T04:00Z'};
+  const read=change=>reportPoint({...row,...change});
+  const reports=[read({id:'older',value:90,observedAt:'2026-12-09T01:00Z'}),read({}),read({id:'snow',sourceType:'PNS',label:'Snowfall',measurementType:'snowfall',unit:'in',value:2,durationHours:6}),
+    read({id:'flagged',value:120,eligibleForBrief:false,observedAt:'2026-12-09T06:00Z'}),read({id:'issued-only',observedAt:null,issuedAt:'2026-12-09T07:00Z'}),
+    read({id:'damage',label:'Wind damage',value:null,unit:null,measurementType:'event'})];
+  const result=recentMeasurements(reports);
+  assert.deepEqual(result.map(p=>p.id).sort(),['snow','wind']);
+  const snow=result.find(p=>p.id==='snow');
+  assert.equal(snow.value,'2 in');assert.equal(snow.period,'6 h accumulation');assert.equal(snow.source,'PNS');
+  assert.equal(result.find(p=>p.id==='wind').value,'49 mph');
 });
 
 test('group search combines source, location, station, county, impact and hazard while preserving UTC order',()=>{

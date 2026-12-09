@@ -14,9 +14,9 @@
   <link rel="stylesheet" href="./assets/briefing.css">
   <link rel="stylesheet" href="./assets/focus-desk.css">
   <link rel="stylesheet" href="./assets/overview.css?v=20261127-air">
-  <link rel="stylesheet" href="./assets/point-browser.css">
+  <link rel="stylesheet" href="./assets/point-browser.css?v=20261209">
   <script defer src="./assets/leaflet/leaflet.js"></script>
-  <script type="module" src="./assets/briefing.js?v=20261127-air"></script>
+  <script type="module" src="./assets/briefing.js?v=20261209"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to data</a>
@@ -87,7 +87,6 @@
         </div>
         <label id="observation-control" hidden>Hazard<select id="map-observation"><option value="all">All hazards</option><option value="snow">Snow / sleet</option><option value="ice">Ice accretion</option><option value="rain">Rain</option><option value="wind">Wind</option><option value="effect">Weather impacts</option><option value="hail">Hail</option><option value="cold">Cold</option><option value="heat">Heat</option></select></label>
         <label id="map-report-window" hidden>Past<select id="map-report-hours"><option value="6">6 hours</option><option value="12">12 hours</option><option value="24">24 hours</option><option value="48" selected>48 hours</option></select></label>
-        <span class="point-count-guide">Number badges group nearby entries.</span>
       </div>
       <div class="map-workspace">
       <div class="map-frame"><div id="atlas" class="geo-map" aria-label="Interactive weather and impact map"></div><div class="map-zoom" role="group" aria-label="Map zoom"><button type="button" id="zoom-in" aria-label="Zoom in">+</button><button type="button" id="zoom-out" aria-label="Zoom out">−</button></div>
@@ -113,6 +112,12 @@
         </details>
       </div>
       <section id="nearby-panel" class="nearby-panel" aria-labelledby="nearby-title" hidden></section>
+      </div>
+      <div id="report-marker-key" class="report-marker-key" role="group" aria-label="Map marker key" hidden>
+        <strong>Map key</strong>
+        <span><b class="marker-key-count">×4</b><span id="marker-group-meaning">4 reports at this zoom</span></span>
+        <span id="marker-amount-key"><b class="marker-key-amount" id="marker-amount-example">2 in</b><span id="marker-amount-meaning">Single reported amount</span></span>
+        <label id="marker-amount-control"><input id="show-report-amounts" type="checkbox"> Label individual amounts</label>
       </div>
       <label id="power-control" class="subcontrol" hidden>Outage geography<select id="map-power-level"><option value="auto">Auto · states to counties</option><option value="state">States</option><option value="county">Counties</option></select></label>
       <label id="winter-control" class="subcontrol" hidden>Winter product<select id="winter-layer"></select></label>
@@ -197,7 +202,8 @@
     </div>
   </section>
   <section class="paper standalone" hidden data-view="observations" id="observations-view" aria-labelledby="report-heading">
-    <div class="section-title big-title"><h2 id="report-heading">Weather observations</h2><span id="report-summary" class="caption"></span></div>
+    <div class="section-title big-title"><h2 id="report-heading">Weather observations</h2><span id="report-summary" class="caption" role="status"></span><a href="#reports-map">Report map</a></div>
+    <p class="report-count-note">Each PNS observation counts separately. The same reading can appear in both a Local Storm Report and a Public Information Statement.</p>
     <aside class="measures" aria-labelledby="measure-heading">
       <div class="section-title"><h3 id="measure-heading">Highest reported measurements</h3></div>
       <p id="measure-caption" class="caption">Largest reported amounts, past 48 hours.</p>
