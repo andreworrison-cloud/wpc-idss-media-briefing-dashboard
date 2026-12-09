@@ -159,7 +159,13 @@ export function mountCommandMap(container,options={}) {
     const geometry=geometryNear(st.geometry,st.code==='AK'?-154:st.center[1]);
     map.fitBounds(L.geoJSON(geometry).getBounds(),{padding:[15,15],maxZoom:9,animate:false});return true;
   }
-  region(options.region||'CONUS');
+  const initialRegion=options.region||'CONUS';
+  let needsInitialFit=!container.clientWidth||!container.clientHeight;
+  if(needsInitialFit){
+    // Leaflet needs a starting view while the map tab is hidden. Only fit bounds at a real size.
+    const bounds=(MAP_REGIONS[initialRegion]||MAP_REGIONS.CONUS).bounds;
+    map.setView(L.latLngBounds(bounds).getCenter(),3,{animate:false});
+  }else region(initialRegion);
   L.control.scale({position:'bottomleft',maxWidth:76,imperial:true,metric:false,updateWhenIdle:true}).addTo(map);
   if(map.zoomControl){map.zoomControl.getContainer()?.setAttribute('data-testid','idss-map-zoom');}
   function attach(geometry,sty,info,kind='forecast',dest=scene) {
@@ -677,8 +683,16 @@ export function mountCommandMap(container,options={}) {
   map.on('autopanstart',()=>{autopanning=true;clearTimeout(pointTimer);});
   map.on('popupopen',()=>{clearTimeout(pointTimer);browser?.close();});
   map.on('moveend zoomend',viewChanged);
-  const resize=typeof ResizeObserver!=='undefined'?new ResizeObserver(()=>{if(!dead)map.invalidateSize({pan:false,debounceMoveend:true});}):null;resize?.observe(container);
-  return {map,update,region,focus,fitBriefing,setBasemap:base.setStyle,focusOutage,zoomBy:n=>map.setZoom(map.getZoom()+Number(n||0)),invalidateSize:()=>map.invalidateSize({pan:false}),
+  function resizeMap(){
+    if(dead||!container.clientWidth||!container.clientHeight)return;
+    map.invalidateSize({pan:false,debounceMoveend:true});
+    if(needsInitialFit){
+      needsInitialFit=false;
+      region(initialRegion);
+    }
+  }
+  const resize=typeof ResizeObserver!=='undefined'?new ResizeObserver(resizeMap):null;resize?.observe(container);
+  return {map,update,region,focus,fitBriefing,setBasemap:base.setStyle,focusOutage,zoomBy:n=>map.setZoom(map.getZoom()+Number(n||0)),invalidateSize:resizeMap,
     get legend(){return lastLegend;},get radar(){return radarInfo;},get impactOverlay(){return powerLayer;},
     destroy(){dead=true;selectionEpoch++;clearTimeout(pointTimer);browser?.close();resize?.disconnect();map.off('moveend zoomend',viewChanged);powerLayer?.destroy();base.destroy();map.remove();}
   };
