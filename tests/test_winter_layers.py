@@ -53,6 +53,20 @@ def obs(now=NOW,flip=False,body=None):
         return b({'features':[{'attributes':{'idp_validtime':d,'idp_issueddate':d,'idp_filedate':d+(1 if flip and hits[0]>1 else 0),'objectid':1,'name':'test.grib2'}}]})
     return w.snowpack('snow_depth',now,get)
 class WinterChecks(unittest.TestCase):
+ @patch.object(w.time,'sleep')
+ def test_temporary_noaa_gateway_failure_retries_the_same_page(self, pause):
+    import io
+    url=w.WSSI+'/4/query?resultOffset=1500'
+    def gateway(code=502,headers=None):
+        return w.HTTPError(url,code,'Unavailable',headers or {},None)
+    with patch.object(w,'urlopen',side_effect=[gateway(),io.BytesIO(b'next page')]) as read:
+        self.assertEqual(w._get(url),b'next page')
+        self.assertEqual([c.args[0].full_url for c in read.call_args_list],[url,url])
+    pause.assert_called_once_with(2)
+    for code,headers,limit in [(503,{},3),(503,{'Retry-After':'90'},1),(403,{},1)]:
+        with self.subTest(code=code), patch.object(w,'urlopen',side_effect=gateway(code,headers)) as read:
+            with self.assertRaises(w.HTTPError):w._get(url)
+            self.assertEqual(read.call_count,limit)
  def test_wssi_paging_checks_ids_file_edition_and_native_geometry(self):
     rows=[f('MINOR',1),f('MINOR',2),f('MAJOR',3)]
     for row in rows:
