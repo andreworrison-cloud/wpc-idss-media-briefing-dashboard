@@ -1,5 +1,5 @@
 import {activeDay,currentAlerts,moduleState} from './logic.js';
-import {recoverReports,recoverRivers} from './recovery-observations.js';
+import {recoverReports,recoverRivers,groundStatus} from './recovery-observations.js?v=20261214-gauges';
 import {recoverWinter,recoverDiscussions} from './recovery-hazards.js';
 
 const origin='https://wpc-impact-briefing.aorrison.chatgpt.site';
@@ -195,16 +195,18 @@ function withExposure(board,groups,now) {
   return {...board,impacts:{...board.impacts,exposure:{...last,source:last.source||{label:'U.S. Census Bureau',url:'https://www.census.gov/geographies/reference-files/2020/geo/2020-centers-population.html',vintage:'2020'},
     status:'partial',calculated_at:iso(now),groups:{...kept,...groups},alert_events:{}}}};
 }
-function updateGround(board, rivers) {
+function updateGround(board, rivers, now) {
   if(!rivers||rivers===board.impacts?.ground?.rivers)return board;
-  return {...board,impacts:{...board.impacts,ground:{...board.impacts?.ground,rivers}}};
+  const ground={...board.impacts?.ground,rivers};
+  ground.status=groundStatus(ground,now);
+  return {...board,impacts:{...board.impacts,ground}};
 }
 const safe=p=>Promise.resolve(p).catch(()=>null);
 export function missingLiveImpacts(board,now) {
   const {power,aviation,ground}=board.impacts||{};
   const powerOk=supported(power?.status)&&recent(power.as_of,now,35)&&Number.isFinite(power.customers_out);
   const airOk=supported(aviation?.status)&&recent(aviation.as_of,now,30)&&Array.isArray(aviation.events);
-  const riverOk=supported(ground?.rivers?.status)&&recent(ground.rivers.asOf,now,60);
+  const riverOk=['ok','current'].includes(ground?.rivers?.status)&&recent(ground.rivers.asOf,now,60);
   return {impact:!powerOk||!airOk,rivers:!riverOk};
 }
 export async function refreshSnapshot(snapshot,{now=Date.now(),fetcher=fetch,onUpdate,populationWorker=geography,onlyMissing=false}={}) {
@@ -213,7 +215,7 @@ export async function refreshSnapshot(snapshot,{now=Date.now(),fetcher=fetch,onU
   const emit=(next)=>{if(next&&next!==board){board=next;onUpdate?.(board);}};
   const targets=onlyMissing?missingLiveImpacts(snapshot,now):{impact:true,rivers:true};
   const impact=targets.impact?safe(read(origin+'/api/impact-now'+key,5000000)).then(value=>emit(mergeImpactNow(board,value,now))):null;
-  const river=targets.rivers?safe(recoverRivers(snapshot.impacts?.ground?.rivers,read,now)).then(value=>emit(updateGround(board,value))):null;
+  const river=targets.rivers?safe(recoverRivers(snapshot.impacts?.ground?.rivers,read,now)).then(value=>emit(updateGround(board,value,now))):null;
   if(onlyMissing){await Promise.all([impact,river]);return board;}
   const core=(snapshot.recovery?.publicationUnavailable&&recent(snapshot.revision,now,5)?Promise.resolve(snapshot):currentCollector(fetcher,now)).then(value=>emit(mergedCore(board,value,now)));
   let mpd;

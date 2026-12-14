@@ -168,7 +168,7 @@ def check(url):
         view('products');view('sources')
         wait("document.querySelector('#weather-source-rows').textContent.includes('NWS winter alerts') && document.querySelector('#sources-table').textContent.includes('72 h')", 'Separate winter bulletins, observations and report archive')
         print('Displayed source coverage:', js("""
-            return [...document.querySelectorAll('#weather-source-rows tbody tr,#sources-table tbody tr')]
+            return [...document.querySelectorAll('#weather-source-rows tbody tr,#impact-source-rows tbody tr,#sources-table tbody tr')]
               .map(tr=>tr.cells[0].firstChild.textContent+' / '+tr.cells[1].textContent).join(', ')
         """),flush=True)
         flagged=js("return qaWeather.observations?.features?.find(r=>r.verificationStatus==='conflicting' && r.eligibleForBrief===false && r.verificationUrl) || null")
