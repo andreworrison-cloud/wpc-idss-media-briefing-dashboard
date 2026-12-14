@@ -83,11 +83,19 @@ function observations(old,source,rows,cutoff,partial) {
   }
   const located=all.filter(r=>Number.isFinite(r.latitude)), unlocated=all.filter(r=>!Number.isFinite(r.latitude));
   const locatedLSR=lsr.filter(r=>Number.isFinite(r.latitude)).length;
-  const liveLSR={status:partial?'partial':'ok',source:'NWS Local Storm Reports via IEM',sourceUrl:source.source_url,asOf,queryEnd:asOf,windowStart,periodHours:48,
+  const ambiguousEvidenceCount=lsr.filter(r=>r.evidenceStatus==='ambiguous').length;
+  const withoutState=lsr.filter(r=>!jurisdictions.has(r.state)).length;
+  const note=[withoutState&&withoutState+' without an assigned state, excluded from state totals.',
+    ambiguousEvidenceCount&&'Excluded from automatic briefs pending bulletin verification · '+ambiguousEvidenceCount].filter(Boolean).join(' ');
+  const liveLSR={status:partial||ambiguousEvidenceCount?'partial':'ok',withoutState,ambiguousEvidenceCount,note,
+    source:'NWS Local Storm Reports via IEM',sourceUrl:source.source_url,asOf,queryEnd:asOf,windowStart,periodHours:48,
     latestIssuedAt:latest(lsr,'issuedAt'),count:partial?null:lsr.length,located:locatedLSR,unlocated:lsr.length-locatedLSR};
+  const locatedLimit=5000,unlocatedLimit=2500;
   return {...old,status:'partial',checkedAt:source.retrieved_at,asOf,windowStart,periodHours:48,
-    sources:{lsr:liveLSR,pns:{...pnsSource,status:!pnsSource?.asOf?'unavailable':cutoff-Date.parse(pnsSource.asOf)>75*60000?'stale':'partial'}},features:located.slice(0,1000),unlocated:unlocated.slice(0,250),
-    counts:{located:null,unlocated:null,availableLocated:located.length,availableUnlocated:unlocated.length,locatedLimit:1000,unlocatedLimit:250},
+    sources:{lsr:liveLSR,pns:{...pnsSource,status:!pnsSource?.asOf?'unavailable':cutoff-Date.parse(pnsSource.asOf)>75*60000?'stale':'partial'}},
+    features:located.slice(0,locatedLimit),unlocated:unlocated.slice(0,unlocatedLimit),
+    counts:{located:null,unlocated:null,availableLocated:located.length,availableUnlocated:unlocated.length,locatedLimit,unlocatedLimit,
+      truncated:located.length>locatedLimit||unlocated.length>unlocatedLimit},
     leaders,leaderStatus:Object.fromEntries(Object.entries(leaders).map(([k,v])=>[k,v.length?'partial':'unknown'])),
     notes:[...(old?.notes||[]).filter(s=>!s.startsWith('The LSR archive')), 'The LSR archive has a newer cutoff. Available PNS measurements retain their original observation and bulletin times.']};
 }

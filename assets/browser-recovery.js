@@ -1,5 +1,5 @@
 import {activeDay,currentAlerts,moduleState} from './logic.js';
-import {recoverReports,recoverRivers,groundStatus} from './recovery-observations.js?v=20261214-gauges';
+import {recoverReports,recoverRivers,groundStatus} from './recovery-observations.js?v=20261214-evidence';
 import {recoverWinter,recoverDiscussions} from './recovery-hazards.js';
 
 const origin='https://wpc-impact-briefing.aorrison.chatgpt.site';

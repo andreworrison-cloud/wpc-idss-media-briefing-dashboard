@@ -11,6 +11,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from zipfile import BadZipFile, ZipFile
+from zlib import error as DeflateError
 import csv
 import json
 import math
@@ -22,6 +23,7 @@ LOCATED_LIMIT, UNLOCATED_LIMIT = 5000, 2500
 BULK = "https://mesonet.agron.iastate.edu/cgi-bin/afos/retrieve.py"
 BOARD = "https://wpc-impact-briefing.aorrison.chatgpt.site/api/board"
 PAGES_BOARD = "https://andreworrison-cloud.github.io/wpc-idss-media-briefing-dashboard/data/board.json"
+CURRENT_RELEASE = "https://raw.githubusercontent.com/andreworrison-cloud/wpc-idss-media-briefing-dashboard/idss-public-current/"
 TEXT = "https://mesonet.agron.iastate.edu/api/1/nwstext/"
 LSR = "https://mesonet.agron.iastate.edu/lsr/"
 PNS = "https://www.weather.gov/aly/PNS_Reports"
@@ -188,7 +190,7 @@ CSV_START = re.compile(r"^\s*:?\d{1,2}/\d{1,2}/\d{4}\s*,")
 TABLE_HEADER = re.compile(r"^Location\s+(?:Amount|Speed|Temp(?:erature)?)\b.*\bTime/Date\b", re.I)
 EXCLUDED_HEADING = re.compile(r"FORECAST|OUTLOOK|NORMALS?|HISTORY|SNOW WATER EQUIVALENT", re.I)
 PRODUCT = re.compile(re.escape(TEXT) + r"(\d{12})-[A-Z0-9]{4}-[A-Z0-9]{6}-LSR[A-Z0-9]{2,3}(?:-[A-Z0-9]{3})?")
-ERR = (ValueError, OSError, HTTPException, BadZipFile, KeyError)
+ERR = (ValueError, OSError, HTTPException, BadZipFile, DeflateError, EOFError, KeyError)
 
 
 def stamp(t):
@@ -334,7 +336,7 @@ def report(
 
 
 def fetch(url, max_bytes, accept):
-    req = Request(url, headers={"User-Agent": "WPC-IDSS-public-observations/1", "Accept": accept})
+    req = Request(url, headers={"User-Agent": "WPC-IDSS-public-observations/1", "Accept": accept, "Cache-Control":"no-cache"})
     with urlopen(req, timeout=25) as r:
         if number(r.headers.get("Age")) and float(r.headers["Age"]) > 7200:
             raise ValueError("Stale archive response")
@@ -342,6 +344,32 @@ def fetch(url, max_bytes, accept):
     if len(data) > max_bytes:
         raise ValueError("Archive response exceeded read limit")
     return data
+
+
+def retryable_archive_error(exc):
+    if isinstance(exc, HTTPError):
+        return exc.code in (408, 500, 502, 503, 504) and not (exc.headers or {}).get("Retry-After")
+    return isinstance(exc, (OSError, HTTPException, BadZipFile, DeflateError, EOFError)) or str(exc) == "Stale archive response"
+
+
+def bulletin_archive(url, product, limit, max_unpacked):
+    """Retry transient gateway and incomplete transport errors for this exact time window."""
+    for attempt in (1, 2):
+        try:
+            data = fetch(url, limit, "application/zip")
+            with ZipFile(BytesIO(data)) as archive:
+                entries = archive.infolist()
+                if len(entries) >= 9999 or sum(f.file_size for f in entries) > max_unpacked:
+                    raise ValueError("Incomplete or oversized archive.")
+                if archive.testzip() is not None:
+                    raise BadZipFile("Corrupt bulletin")
+            return data
+        except ERR as exc:
+            reason = f"HTTP {exc.code}" if isinstance(exc, HTTPError) else type(exc).__name__
+            print(f"{product} bulletin archive attempt {attempt} failed ({reason}).", flush=True)
+            if attempt == 2 or not retryable_archive_error(exc):
+                raise
+            sleep(2)
 
 
 def source_info(name, url, end):
@@ -446,6 +474,53 @@ def original_matches(row, entry):
     return unit == row["unit"] and trace == row["trace"] and value == row["value"]
 
 
+def shared_editions(keys, start, end):
+    url = archive_url("LSR", "zip", start, end)
+    data = bulletin_archive(url, "LSR", 22_000_000, 70_000_000)
+    selected = defaultdict(set)
+    with ZipFile(BytesIO(data)) as archive:
+        for entry in archive.infolist():
+            key = entry.filename.removesuffix(".txt")
+            if key in keys:
+                # An office can issue two products with the same minute-based filename.
+                selected[key].add(archive.read(entry).decode("utf-8", errors="replace").replace("\r", ""))
+    return selected
+
+
+def previous_matches():
+    """Only read the checksum-verified IDSS release, never an unreviewed raw bulletin cache."""
+    try:
+        manifest = json.loads(fetch(CURRENT_RELEASE+"release.json", 4096, "application/json"))
+        digest = manifest["board"]
+        if not re.fullmatch("[0-9a-f]{64}", digest):
+            return {}
+        data = fetch(CURRENT_RELEASE+"board.json?v="+digest, 32_000_000, "application/json")
+        if sha256(data).hexdigest() != digest:
+            return {}
+        old = json.loads(data)["weather"]["observations"]
+        index = {}
+        for r in old["features"] + old["unlocated"]:
+            if (r.get("sourceType")=="LSR" and r.get("evidenceStatus") in ("archiveVerified","bulletinVerified")
+                    and r.get("eligibleForBrief") is not False and not r.get("verificationStatus")):
+                index[r["id"]] = (r,instant(r.get("evidenceCheckedAt",old["checkedAt"])))
+        return index
+    except ERR + (TypeError, AttributeError):
+        return {}
+
+
+def reuse_match(row, previous, combined_url, now):
+    old, checked = previous.get(row["id"], (None,None))
+    if not old or not checked or not timedelta(0) <= now-checked <= timedelta(hours=2):
+        return False
+    # The report ID hashes the source record, including corrections. Also
+    # compare every normalized field. Recreate the link from the current row.
+    url = combined_url if old["evidenceStatus"]=="archiveVerified" else row["url"]
+    if old.get("url")!=url or any(old.get(k)!=v for k,v in row.items() if k!="url"):
+        return False
+    row.update(url=url,evidenceStatus=old["evidenceStatus"],evidenceCheckedAt=stamp(checked))
+    return True
+
+
 def check_shared_lsr_links(rows, info):
     groups = defaultdict(list)
     for row in rows:
@@ -459,26 +534,42 @@ def check_shared_lsr_links(rows, info):
         shared.setdefault(pil + "_" + minute, []).extend(members)
     if not shared:
         return
-    editions = defaultdict(set)
-    times = [instant(member["issuedAt"]) for members in shared.values() for member in members]
+    minute_by_key = {key: instant(members[0]["issuedAt"]) for key, members in shared.items()}
+    first, last = min(minute_by_key.values()), max(minute_by_key.values())
+    end = last + timedelta(minutes=1)
+    split_ok = True
+    failed = set()
     try:
-        bulk = archive_url("LSR", "zip", min(times), max(times) + timedelta(minutes=1))
-        with ZipFile(BytesIO(fetch(bulk, 22_000_000, "application/zip"))) as archive:
-            entries = archive.infolist()
-            if len(entries) >= 9999 or sum(f.file_size for f in entries) > 70_000_000:
-                raise ValueError("Incomplete LSR archive")
-            for f in entries:
-                key = f.filename.removesuffix(".txt")
-                if key in shared:
-                    # Two different products can have the same ZIP name. Reading
-                    # the member object preserves each distinct original bulletin.
-                    editions[key].add(archive.read(f).decode("utf-8", errors="replace").replace("\r", ""))
-    except ERR:
-        editions.clear()
-    unresolved = 0
+        editions = shared_editions(shared, first, end)
+    except ERR as exc:
+        editions = {}
+        failed = set(shared)
+        split_ok = retryable_archive_error(exc) or str(exc) == "Incomplete or oversized archive."
+    # Recover missing issue times in at most two smaller windows. Retain
+    # complete minutes already read and never substitute a different issuance.
+    missing = set(shared).difference(editions)
+    if missing and split_ok and first < last:
+        middle = first + timedelta(minutes=max(1,int((end-first).total_seconds()//120)))
+        for lo,hi in ((first,middle),(middle,end)):
+            subset = {key for key in missing if lo <= minute_by_key[key] < hi}
+            if not subset:
+                continue
+            start = min(minute_by_key[k] for k in subset)
+            stop = max(minute_by_key[k] for k in subset) + timedelta(minutes=1)
+            try:
+                editions.update(shared_editions(subset, start, stop))
+                failed.difference_update(subset)
+            except ERR as exc:
+                if isinstance(exc, HTTPError) and not retryable_archive_error(exc):
+                    break
+    # A valid archive with a missing or contradictory entry always wins
+    # over a previous match. Reuse only when a download itself failed.
+    previous = previous_matches() if failed else {}
+    now = datetime.now(UTC)
+    unresolved = reused = 0
     for key, members in shared.items():
         issued = instant(members[0]["issuedAt"])
-        bodies = editions[key]
+        bodies = editions.get(key, ())
         original = [entry for body in bodies for entry in original_lsr_rows(body, issued)]
         combined_url = archive_url(key.split("_")[0], "text", issued, issued + timedelta(minutes=1))
         for row in members:
@@ -486,11 +577,24 @@ def check_shared_lsr_links(rows, info):
                 row["url"] = combined_url
             if any(original_matches(row, entry) for entry in original):
                 row["evidenceStatus"] = "archiveVerified" if len(bodies) > 1 else "bulletinVerified"
+            elif key in failed and reuse_match(row,previous,combined_url,now):
+                reused += 1
             else:
                 row.update(evidenceStatus="ambiguous", eligibleForBrief=False,
                            verificationNote="This minute-indexed archive link is shared by several locations. The original bulletin for this observation could not be verified.")
                 unresolved += 1
     info["ambiguousEvidenceCount"] = unresolved
+    info["previouslyVerifiedCount"] = reused
+    if reused:
+        detail = f"{reused} unchanged reports use exact bulletin matches verified within the previous two hours."
+        info["note"] = " ".join(filter(None, (info.get("note"),detail)))
+    total = sum(map(len, shared.values()))
+    print(f"LSR bulletin matches: {total-unresolved} of {total} reports with shared links, {reused} previously verified.", flush=True)
+    if unresolved:
+        info["status"] = "partial"
+        label = "report is" if unresolved == 1 else "reports are"
+        warning = f"{unresolved} {label} excluded from automatic briefs pending verification of shared bulletin links."
+        info["note"] = " ".join(filter(None, (info.get("note"), warning)))
 
 
 def lsr_rows(board, end):
@@ -1049,19 +1153,9 @@ def pns_rows(end):
     editions = []
     superseded = 0
     try:
-        try:
-            buf = fetch(url, 18_000_000, "application/zip")
-        except HTTPError as exc:
-            # A temporary gateway error can otherwise drop the entire 48-hour
-            # PNS layer. Retry the identical window once, respecting server limits.
-            if exc.code not in (502, 503, 504) or (exc.headers or {}).get("Retry-After"):
-                raise
-            sleep(2)
-            buf = fetch(url, 18_000_000, "application/zip")
+        buf = bulletin_archive(url, "PNS", 18_000_000, 65_000_000)
         with ZipFile(BytesIO(buf)) as z:
             entries = z.infolist()
-            if len(entries) >= 9999 or sum(f.file_size for f in entries) > 65_000_000:
-                raise ValueError("Incomplete or oversized archive.")
             for f in entries:
                 if f.is_dir():
                     continue
@@ -1160,12 +1254,13 @@ def collect(now, board=None):
         pns = ex.submit(pns_rows, end)
         lrows, li = lsr.result()
         prows, pi = pns.result()
+    inventory_complete = li["status"] == "ok"
     check_shared_lsr_links(lrows, li)
     for rows, info in ((lrows, li), (prows, pi)):
         if info["status"] in {"ok", "partial"}:
             info["located"] = sum(r["latitude"] is not None for r in rows)
             info["unlocated"] = len(rows) - info["located"]
-            info["count"] = len(rows) if info["status"] == "ok" else None
+            info["count"] = len(rows) if info["status"] == "ok" or (info is li and inventory_complete) else None
             if not info["latestIssuedAt"]:
                 info["latestIssuedAt"] = max((r["issuedAt"] for r in rows), default=None)
     rows = sorted(lrows + prows, key=lambda r: (r["observedAt"], r["issuedAt"]), reverse=True)
