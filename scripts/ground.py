@@ -7,6 +7,8 @@ import json
 from http.client import HTTPException
 import math
 import re
+import time
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -102,9 +104,13 @@ def rivers_base():
 
 def query(params):
     url = LAYER + "/query?" + urlencode({"f": "json", "returnGeometry": "false", **params})
-    request = Request(url, headers={"Accept": "application/json", "User-Agent": "WPC-IDSS-public-dashboard/2"})
+    request = Request(url, headers={"Accept": "application/json", "Cache-Control": "no-cache",
+                                    "User-Agent": "WPC-IDSS-public-dashboard/2"})
     with urlopen(request, timeout=18) as response:
         data = json.load(response)
+    if isinstance(data, dict) and isinstance(data.get("error"), dict):
+        code = data["error"].get("code")
+        raise ValueError(f"NWPS GIS service error {code if type(code) is int else 'unknown'}")
     if not isinstance(data, dict) or data.get("error") or not isinstance(data.get("features"), list):
         raise ValueError("Invalid NWPS GIS response.")
     return data
@@ -224,12 +230,49 @@ def collect_rivers(now):
     ]
     groups_query = {"where": WHERE_US, "groupByFieldsForStatistics": "status", "outStatistics": json.dumps(stats, separators=(",", ":"))}
     flood_query = {"where": WHERE_US + " AND status IN ('major','moderate','minor')", "outFields": FIELDS, "orderByFields": "objectid ASC"}
-    try:
-        with ThreadPoolExecutor(max_workers=2) as executor:
-            groups, floods = executor.map(query, (groups_query, flood_query))
-        return classify_rivers(groups, floods, now)
-    except (OSError, ValueError, HTTPException):
-        return rivers_base()
+    # Both queries must represent the same NWPS issuance. Never join the
+    # totals from a failed attempt to a later set of station observations.
+    best = rivers_base()
+    retry_after = 0
+    for attempt, delay in enumerate((0, 2, 6), 1):
+        if delay:
+            time.sleep(max(delay, retry_after))
+        retry_after = 0
+        extra = {"_": time.time_ns()//1000000} if attempt > 1 else {}
+        phase = "network summary"
+        try:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                summary = executor.submit(query, {**groups_query, **extra})
+                stations = executor.submit(query, {**flood_query, **extra})
+                groups = summary.result()
+                phase = "station observations"
+                floods = stations.result()
+            phase = "paired snapshot"
+            result = classify_rivers(groups, floods, now)
+            if result["status"] == "ok":
+                print(f"NWPS verified {result['total']} recent flood-stage gauge readings "
+                      f"from {result['asOf']} on attempt {attempt}.", flush=True)
+                return result
+            if result["status"] == "partial" or (best["status"] != "partial" and result["status"] == "stale"):
+                best = result
+            print(f"NWPS attempt {attempt}: {result['status']} snapshot, edition {result['asOf']}, "
+                  f"latest observation {result['latestNetworkObservedAt']}, {len(floods['features'])} station rows.", flush=True)
+        except (OSError, ValueError, HTTPException) as exc:
+            reason = type(exc).__name__
+            if isinstance(exc, HTTPError):
+                reason = f"HTTP {exc.code}"
+            elif str(exc).startswith("NWPS GIS service error "):
+                reason = str(exc)
+            print(f"NWPS attempt {attempt}: {phase} failed ({reason}).", flush=True)
+            if isinstance(exc, HTTPError):
+                if exc.code < 500 and exc.code not in (408, 429):
+                    break
+                wait = (exc.headers or {}).get("Retry-After")
+                if wait:
+                    if not wait.isdigit() or int(wait) > 12:
+                        break
+                    retry_after = int(wait)
+    return best
 
 
 def reports_base():

@@ -143,6 +143,21 @@ test('NWPS network clock and transferred site inventory must corroborate a natio
   const partial=await run(missing,{features:[]});assert.equal(partial.status,'partial');assert.equal(partial.total,null);
   const old={asOf:min(-10),total:4};assert.equal(await run({features:[]},{features:[]},old),old);
 });
+test('a complete gauge recheck clears the partial ground status only with current storm reports',async()=>{
+  const b=snapshot(-2);
+  b.impacts.power={status:'current',as_of:min(-2),customers_out:200};
+  b.impacts.aviation={status:'ok',as_of:min(-2),events:[]};
+  b.impacts.ground={status:'partial',reports:{status:'ok',asOf:min(-5)},rivers:{status:'partial',asOf:min(-4),total:null}};
+  const t=now-60000;
+  const summary={features:[{attributes:{status:'no_flooding',site_count:10,file_min:t,file_max:t,last_observation:min(-5)}}]};
+  const fetcher=async url=>Response.json(url.includes('outStatistics')?summary:{features:[]});
+  const checked=await refreshSnapshot(b,{now,fetcher,onlyMissing:true});
+  assert.equal(checked.impacts.ground.rivers.status,'ok');
+  assert.equal(checked.impacts.ground.status,'ok');
+  b.impacts.ground.reports.asOf=min(-70);
+  const older=await refreshSnapshot(b,{now,fetcher,onlyMissing:true});
+  assert.equal(older.impacts.ground.status,'partial');
+});
 test('public response byte bounds also apply when content length is missing',async()=>{
   await assert.rejects(readPublicJSON('https://api.weather.gov/test',4,async()=>new Response('{"test":1}')));
 });

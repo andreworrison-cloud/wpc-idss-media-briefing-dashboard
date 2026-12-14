@@ -111,6 +111,15 @@ function groundReports(old,source,rows,cutoff,partial) {
     counts:partial?Object.fromEntries(Object.keys(counts).map(k=>[k,null])):counts,availableCount:items.length,availableCounts:counts,supportedCategories:supported,
     items:items.slice(0,60),displayLimit:60,summary:items.length+' available preliminary ground-impact reports in the 24 hours through the archive cutoff.'};
 }
+export function groundStatus(ground,now) {
+  const states=[ground.rivers,ground.reports].map(stream=>{
+    const age=now-Date.parse(stream?.asOf);
+    if(!stream||!Number.isFinite(age)||age< -120000)return 'unavailable';
+    if(age>HOUR)return 'stale';
+    return stream.status==='current'?'ok':stream.status||'unavailable';
+  });
+  return states[0]===states[1]?states[0]:'partial';
+}
 export function recoverReports(board,now) {
   const source=board.sources?.reports, archive=archiveRows(source,now);
   if (!archive||board.health?.reports?.retained||board.attempts?.reports?.retained) return board;
@@ -119,8 +128,10 @@ export function recoverReports(board,now) {
   const weather=board.weather||{}, impacts=board.impacts||{}, ground=impacts.ground||{};
   const oldWeather=weather.observations, oldGround=ground.reports;
   const newer=(prior)=>!prior||cutoff>Date.parse(prior.asOf||'1970-01-01');
+  const updated={...ground,reports:newer(oldGround)?groundReports(oldGround,source,rows,cutoff,partial):oldGround};
+  updated.status=groundStatus(updated,now);
   return {...board,weather:{...weather,observations:newer(oldWeather)?observations(oldWeather,source,rows,cutoff,partial):oldWeather},
-    impacts:{...impacts,ground:{...ground,reports:newer(oldGround)?groundReports(oldGround,source,rows,cutoff,partial):oldGround}}};
+    impacts:{...impacts,ground:updated}};
 }
 
 const riverService='https://mapservices.weather.noaa.gov/eventdriven/rest/services/water/riv_gauges/MapServer/0';

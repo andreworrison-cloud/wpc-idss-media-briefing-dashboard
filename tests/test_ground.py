@@ -48,6 +48,44 @@ def board(*rows, **fields):
 
 
 class RiverTests(unittest.TestCase):
+    @patch("ground.time.sleep")
+    def test_refetches_both_queries_after_timeout_and_mixed_edition(self, pause):
+        attempts = []
+        def lookup(q):
+            is_summary = "outStatistics" in q
+            attempts.append((is_summary, q.get("_")))
+            if "_" not in q and is_summary:
+                raise TimeoutError("gateway unavailable")
+            if is_summary:
+                return groups(major=1)
+            lid = "GOOD1" if q.get("_") == 2 else "OLDX1"
+            edition = FILE if lid=="GOOD1" else FILE-timedelta(minutes=1)
+            return fc([site(lid, idp_filedate=edition.timestamp()*1000)])
+        with patch("ground.time.time_ns",side_effect=[1000000,2000000]), patch("ground.query",side_effect=lookup):
+            result = ground.collect_rivers(NOW)
+        self.assertCountEqual(attempts,[(s,i) for s in [False,True] for i in [None,1,2]])
+        self.assertEqual(pause.call_count,2)
+        self.assertEqual(result["status"],"ok")
+        self.assertEqual([r["id"] for r in result["sites"]],["GOOD1"])
+
+    @patch("ground.time.sleep")
+    def test_retry_never_converts_incomplete_data_to_zero(self, pause):
+        def lookup(q):
+            if "_" in q:
+                raise OSError("network failure")
+            return groups(major=2) if "outStatistics" in q else fc([site()])
+        with patch("ground.query",side_effect=lookup):
+            data = ground.collect_rivers(NOW)
+        self.assertEqual((data["status"],data["availableCount"],data["total"]),("partial",1,None))
+        self.assertEqual(pause.call_count,2)
+
+    @patch("ground.time.sleep")
+    def test_server_wait_exceeding_retry_budget_is_respected(self, pause):
+        error=ground.HTTPError(ground.LAYER,429,"too many requests",{"Retry-After":"120"},None)
+        with patch("ground.query",side_effect=error):
+            self.assertIsNone(ground.collect_rivers(NOW)["total"])
+        pause.assert_not_called()
+
     def test_fresh_categories_evidence_and_source_clock(self):
         rows = [site(status="minor"), site("TWOA1")]
         out = ground.classify_rivers(groups(minor=1, major=1), fc(rows), NOW)
@@ -176,7 +214,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(r["items"][0]["id"],"help")
 
     def test_river_transport_failure_does_not_lose_storm_reports(self):
-        with patch("ground.query",side_effect=OSError("no response")):
+        with patch("ground.query",side_effect=OSError("no response")), patch("ground.time.sleep"):
             r=ground.collect(board(event()),ground.stamp(NOW))
         self.assertEqual((r["status"],r["rivers"]["total"],r["reports"]["total"]),("partial",None,1))
 
