@@ -76,6 +76,30 @@ def event(title="Hail", value=1, unit="in", **overrides):
 
 
 class ProductTests(unittest.TestCase):
+    def test_rain_label_accepts_the_same_time_location_and_amount_only(self):
+        entry = ("2 n brent",m.event_words("Rain"),m.stamp(END),30.50,-87.25,("5.29","Inch"))
+        row = dict(place="2 N Brent",phenomenon="Rainfall",observedAt=m.stamp(END),latitude=30.5,longitude=-87.25,
+                   measurementType="rainfall",value=5.29,unit="in",trace=False)
+        self.assertTrue(m.original_matches(row,entry))
+        for changed in ({"value":5.39},{"phenomenon":"Freezing rain"},{"latitude":30.7}):
+            self.assertFalse(m.original_matches({**row,**changed},entry))
+
+    def test_half_hundredth_rain_ties_do_not_duplicate_local_stations(self):
+        table = """...RAINFALL REPORTS...
+Location                     Amount    Time/Date       Provider
+...New York...
+...Erie County...
+2 W Buffalo                  0.20 Inch 0700 AM 11/24   NYSM
+2 N Station                  0.20 Inch 0700 AM 11/24   NYSM
+&&
+:11/24/2026,0700 AM,NY,Erie,Buffalo,,,42.9,-78.9,RAIN_24,0.205,Inch,NYSM,24 hour rainfall,
+:11/24/2026,0700 AM,NY,Erie,Station,,,42.8,-78.8,RAIN_24,0.201,Inch,NYSM,24 hour rainfall,"""
+        rows,kind,_=parse(table)
+        self.assertEqual((kind,len(rows)),("measurement",2))
+        self.assertEqual({r["latitude"] for r in rows},{42.8,42.9})
+        separate,_,_=parse(table.replace("0.205","0.212").replace("2 W Buffalo","1 W New Station"))
+        self.assertTrue(any(x['value']==0.212 for x in separate))
+
     @patch.object(m, "sleep")
     def test_retry_only_temporary_archive_errors_in_same_window(self, pause):
         down = m.HTTPError(m.BULK, 503, "Temporary", {}, None)

@@ -144,8 +144,8 @@ def load_reference(folder=DEFAULT_DIR):
     return centers, manifest
 
 
-def read_zone_memberships(centers, archive, filename, wanted=None):
-    """Build Census center membership from verified NWS public-zone shapefile bytes."""
+def zone_reader(archive, filename):
+    """Open only the named shapefile components, without extracting files."""
     import shapefile
 
     stem = filename.removesuffix(".zip")
@@ -154,10 +154,15 @@ def read_zone_memberships(centers, archive, filename, wanted=None):
         if sum(item.file_size for item in parts.values()) > 450_000_000:
             raise ValueError("Oversized NWS zone reference")
         streams = {k: io.BytesIO(bundle.read(v)) for k, v in parts.items()}
+    return shapefile.Reader(**streams, encoding="latin-1")
+
+
+def read_zone_memberships(centers, archive, filename, wanted=None):
+    """Build Census center membership from verified NWS public-zone shapefile bytes."""
     by_state = {k: np.flatnonzero(centers.state == v) for k, v in FIPS_BY_CODE.items()}
     zone_ids = {}
     repairs = 0
-    with shapefile.Reader(**streams, encoding="latin-1") as reader:
+    with zone_reader(archive, filename) as reader:
         count = len(reader)
         for record in reader.iterRecords():
             props = record.as_dict()

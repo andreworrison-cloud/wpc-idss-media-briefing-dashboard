@@ -306,7 +306,13 @@ function renderPriorities() {
 }
 function renderMessages() {
   const list=board.sources.messages?.items||[];
-  $('messages-panel').innerHTML=list.map(m=>'<article><b>'+esc(m.title)+'</b><p>'+esc([m.owner,readable(messageState(board,m)),m.issued_at?'Issued '+time(m.issued_at):m.note].filter(Boolean).join(' · '))+'</p>'+source(m.source_url,'Open official product')+'</article>').join('')||'<p class="empty">Current messaging collection unavailable.</p>';
+  $('messages-panel').innerHTML=list.map(m=>{
+    const state=messageState(board,m);
+    const note=state==='unverified'?'The check is out of date or incomplete. Consult the official source.':m.issued_at?
+      ['Issued '+time(m.issued_at),m.valid_end?'Expires '+time(m.valid_end):null].filter(Boolean).join(' · '):m.note;
+    return '<article><b>'+esc(m.title)+'</b><p>'+esc([m.owner,messageLabel(state),note].filter(Boolean).join(' · '))+'</p>'+
+      source(m.source_url,state==='not_listed'?'Check WPC Top Stories':'Open official product')+'</article>';
+  }).join('')||'<p class="empty">Current messaging collection unavailable.</p>';
   const c=board.comparison, bits=[];
   if(c?.to&&c?.from)bits.push('Compared '+time(c.from)+' with '+time(c.to)+'.');
   if(Number.isFinite(c?.ffw_delta))bits.push('National flash flood warning change '+(c.ffw_delta>0?'+':'')+c.ffw_delta+'.');
@@ -325,12 +331,37 @@ function renderCatalog() {
 }
 $('catalog-search').oninput=()=>{catalogPage=0;if(board)renderCatalog();};$('catalog-pager').onclick=e=>{const b=e.target.closest('[data-move]');if(b){catalogPage+=Number(b.dataset.move);renderCatalog();}};
 $('catalog').onclick=e=>{const b=e.target.closest('[data-catalog]');if(!b)return;const row=catalogRows[Number(b.dataset.catalog)];showMap(row.type==='NWS alert'?'alerts':'outlook',true);map?.focus({...row.item,title:row.title,url:row.href});writeDetail({title:row.title,lines:[row.area,row.period].filter(Boolean),url:row.href});};
+function messageLabel(state) {
+  return ({not_listed:'Not listed in Top Stories',reference_only:'Graphic only',unknown:'Unverified'})[state]||readable(state);
+}
 function renderSources() {
   const w=board.weather||{}, obs=w.observations||{}, src=obs.sources||{};
-  const entries=[['Radar reflectivity',w.radar,w.radar?.valid_time,w.radar?.checked_at,w.radar?.source_url||w.radar?.source_data_url||w.radar?.dashboard_url],['WPC Mesoscale Precipitation Discussions',w.mpd,w.mpd?.features?.[0]?.properties?.issued,w.mpd?.checked_at,w.mpd?.source_url],['Winter products',w.winter,w.winter?.collected_at,w.winter?.retrieved_at,'https://www.weather.gov/wssi/'],['NWS Local Storm Reports',src.lsr,src.lsr?.latestIssuedAt,obs.checkedAt,src.lsr?.sourceUrl],['NWS Public Information Statements',src.pns,src.pns?.latestIssuedAt,obs.checkedAt,src.pns?.sourceUrl]];
+  const layers=w.winter?.layers||[], winter=layers.find(l=>l.id==='winter_alerts');
+  const forecasts=layers.filter(l=>l!==winter);
+  const latest=forecasts.map(l=>l.issued).filter(Boolean).sort().at(-1);
+  const gaps=forecasts.filter(l=>!['ok','current','none'].includes(l.status));
+  const forecastStatus=forecasts.length?{status:gaps.length===forecasts.length?'unavailable':gaps.length?'partial':'ok',
+    note:gaps.length?gaps.map(l=>l.title+' ('+readable(l.status)+')').join(' · '):null}:null;
+  const winterAlerts=winter&&{...winter,note:winter.issues?.join(' ')||
+    (winter.status==='none'?'No active winter alerts.':Number.isInteger(winter.event_count)?fmt(winter.event_count)+' alert messages with verified boundaries.':null)};
+  const entries=[['Radar reflectivity',w.radar,w.radar?.valid_time,w.radar?.checked_at,w.radar?.source_url||w.radar?.source_data_url||w.radar?.dashboard_url],
+    ['WPC Mesoscale Precipitation Discussions',w.mpd,w.mpd?.features?.[0]?.properties?.issued,w.mpd?.checked_at,w.mpd?.source_url],
+    ['NWS winter alerts',winterAlerts,winter?.issued,winter?.retrieved_at,'https://www.weather.gov/'],
+    ['Winter forecasts and snow analyses',forecastStatus,latest,w.winter?.retrieved_at,'https://www.weather.gov/wssi/'],
+    ['NWS Local Storm Reports · 48 h',src.lsr,src.lsr?.latestIssuedAt,obs.checkedAt,src.lsr?.sourceUrl],
+    ['NWS Public Information Statements · 48 h',src.pns,src.pns?.latestIssuedAt,obs.checkedAt,src.pns?.sourceUrl]];
   const health=v=>!v?'Unavailable':v.fresh_until&&Date.parse(v.fresh_until)<=Date.now()?'Stale':readable(v.status||'unavailable');
   $('weather-source-rows').innerHTML=table(['Product','Coverage','Product / latest issue','Collection','Evidence'],entries.map(([name,v,t,check,url])=>[esc(name)+(v?.note?'<small>'+esc(v.note)+'</small>':''),esc(health(v)),esc(time(t)),esc(time(check)),source(url,'Source')]));
-  $('sources-table').innerHTML=table(['Source','Status','Collection','Evidence'],Object.entries(labels).map(([key,label])=>[esc(label),esc(readable(moduleState(board,key))),esc(time(board.attempts?.[key]?.checked_at||board.health?.[key]?.retrieved_at)),source(refs[key],'Source')]));
+  const sourceRows=Object.entries(labels).flatMap(([key,label])=>{
+    const checked=esc(time(board.attempts?.[key]?.checked_at||board.health?.[key]?.retrieved_at));
+    if(key==='messages'&&board.sources.messages?.items?.length)return board.sources.messages.items.map(m=>{
+      const status=messageState(board,m);
+      return [esc(m.title)+(m.note&&status!=='unverified'?'<small>'+esc(m.note)+'</small>':''),esc(messageLabel(status)),checked,source(m.source_url,'Source')];
+    });
+    const v=board.sources[key],note=key==='reports'?v?.issues?.join(' ')||v?.coverage:null;
+    return [[esc(label+(key==='reports'?' · 72 h':''))+(note?'<small>'+esc(note)+'</small>':''),esc(readable(moduleState(board,key))),checked,source(refs[key],'Source')]];
+  });
+  $('sources-table').innerHTML=table(['Source','Status','Collection','Evidence'],sourceRows);
   const p=population(board);$('pop-source').innerHTML=p?'<details><summary>Published WPC Day 1 risk-category population</summary><p class="caption">'+esc(p.basis)+' · Issued '+esc(time(p.issued))+'</p>'+table(['WPC category','Population','Area (mi²)'],p.bands.map(r=>[esc(r.risk),fmt(r.population),fmt(r.area_sq_mi)]))+source(p.source_url,'Official WPC estimate')+'</details>':'';
 }
 function chooseBrief(recordId=$('brief-footprint').value,bandId=$('brief-band').value) {
