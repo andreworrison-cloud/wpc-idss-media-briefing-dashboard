@@ -3,7 +3,7 @@ import {utc,detailNode,decorate,observationsOnMap,pointCounts,reportPoint,POINT_
 import {mountPointBrowser} from './point-browser.js?v=20261209';
 import {collectionState,reportWindowEnd,sourceCountsLabel} from './observed-graphics.js?v=20261209';
 import {activeDay,activeWinter,activeOutlook,currentAlerts,currentReports,moduleState,refs} from './logic.js';
-import {activeAirEvents,currentRivers,currentGroundReports,exposureRecords,gaugeColors,impactNames,links} from './impact-logic.js';
+import {activeAirEvents,currentRivers,currentGroundReports,exposureRecords,gaugeColors,impactNames,links,alertTimes} from './impact-logic.js?v=20261214-times';
 import {ERO_COLORS,ERO_OUTLINES,WSSI_COLORS,EXTENDED_COLORS,alertStyle,inkFor} from './hazard-palette.js';
 import {resolveAlertZones} from './alert-zones.js';
 import {alertOutline,indexWinterShapes,loadAlertGIS} from './active-alert-shapes.js';
@@ -172,7 +172,13 @@ export function mountCommandMap(container,options={}) {
     if(!geometry||!['Polygon','MultiPolygon','LineString','MultiLineString'].includes(geometry.type))return null;
     const out=L.geoJSON(geometryNear(geometry,map.getCenter().lng),{pane:'idss-'+kind,style:sty,interactive:sty.interactive!==false}).addTo(dest);
     out.eachLayer(l=>{
-      const el=l.getElement?.();if(el){el.setAttribute('data-testid',info?.testId||'idss-'+(kind==='mpds'?'mpd':kind));el.setAttribute('data-layer',kind);if(info?.title)el.setAttribute('aria-label',info.title);}
+      const el=l.getElement?.();
+      if(el){
+        el.setAttribute('data-testid',info?.testId||'idss-'+(kind==='mpds'?'mpd':kind));
+        el.setAttribute('data-layer',kind);
+        if(info?.title)el.setAttribute('aria-label',kind==='alerts'?[info.title,...(info.lines||[])].join(' · '):info.title);
+        if(info?.zone)el.setAttribute('data-ugc',info.zone);
+      }
       if(info)decorate(L,l,info,{document:doc,onDetail:options.onDetail});
     });
     return out;
@@ -188,7 +194,7 @@ export function mountCommandMap(container,options={}) {
     const national=dest===warningsLayer;
     attach(g,{color:inkFor(color),weight:national?2.2:3.7,fill:false,opacity:national?.7:.85,interactive:false},null,'alerts',dest);
     attach(g,{color,fillColor:color,weight:national?1.3:2.1,fill:prog,fillOpacity:national?.49:.28,dashArray:spec.known?null:'5 3'},
-      info||{kind:'NWS alert',title:a.title,lines:[a.area,coverage,'Expires '+utc(a.expires)].filter(Boolean),url:safeSource(a.source_url)},'alerts',dest);
+      info||{kind:'NWS alert',title:a.title,lines:[a.area,coverage,...alertTimes(a,utc)].filter(Boolean),url:safeSource(a.source_url)},'alerts',dest);
   }
   function wantsWarnings(){
     return state.product==='alerts'||state.product==='warnings'||state.layers.alerts;
@@ -273,8 +279,8 @@ export function mountCommandMap(container,options={}) {
     }else if(selected.id==='winter_alerts'){
       for(const f of [...asFeatures(selected)].sort((a,b)=>alertStyle(b.properties?.event).priority-alertStyle(a.properties?.event).priority)){
         const p=f.properties||{};if(!validUntil(p.valid_end,now))continue;
-        alertArea(f.geometry,p.event||p.label,{kind:'NWS winter alert',testId:'idss-winter-zone',title:p.event||p.label,
-          lines:[p.name||p.area,p.ugc&&'NWS zone '+p.ugc,p.office,period(p.valid_start,p.valid_end)].filter(Boolean),url:safeSource(p.source_url)});
+        alertArea(f.geometry,p.event||p.label,{kind:'NWS winter alert',testId:'idss-winter-zone',title:p.event||p.label,zone:typeof p.ugc==='string'?p.ugc:null,
+          lines:[p.name&&p.name!==p.ugc?p.name:p.area,p.ugc&&'NWS zone '+p.ugc,p.office,...alertTimes(p,utc)].filter(Boolean),url:safeSource(p.source_url)});
       }
     }else{
       const features=[...asFeatures(selected)];
@@ -412,7 +418,8 @@ export function mountCommandMap(container,options={}) {
         const isArea=g.type==='Polygon'||g.type==='MultiPolygon';
         deadlines.push(p.valid_end||p.expires);
         const info={kind:'Briefing footprint',testId:'idss-briefing-footprint',title:style.title,
-          lines:[p.name||p.region||p.area,p.ugc&&'NWS zone '+p.ugc,p.office,period(p.valid_start||selection.valid_start,p.valid_end||selection.valid_end)].filter(Boolean),
+          lines:[p.name&&p.name!==p.ugc?p.name:p.region||p.area,p.ugc&&'NWS zone '+p.ugc,p.office,
+            ...(p.event_id?alertTimes(p,utc):[period(p.valid_start||selection.valid_start,p.valid_end||selection.valid_end)])].filter(Boolean),
           url:safeSource(p.source_url||selection.source_url)};
         const edgeColor=inkFor(style.color);
         attach(g,{color:edgeColor,weight:2.9,opacity:.68,fill:false,interactive:false},null,'briefing',briefingLayer);
@@ -652,7 +659,7 @@ export function mountCommandMap(container,options={}) {
     const g=filled?.geometry||(Array.isArray(geo)?geo:geo?.type==='Feature'?[geo.geometry]:geo?[geo]:[]);
     const tag=++selectionEpoch;selectedLayer.clearLayers();
     const info={title:record.title||record.label||record.name||'Selected location',detail:record.detail||record.area||'',
-      lines:record.lines||[record.area||record.detail,filled?.basis,record.observedAt&&utc(record.observedAt)].filter(Boolean),url:safeSource(record.url||record.source_url),kind:record.source||'Map selection'};
+      lines:record.lines||[record.area||record.detail,filled?.basis,...(alert?alertTimes(alert,utc):[]),record.observedAt&&utc(record.observedAt)].filter(Boolean),url:safeSource(record.url||record.source_url),kind:record.source||'Map selection'};
     if(g.length){
       let bounds;
       for(const shape of g){const picked=attach(shape,{color:container.dataset.basemap==='dark'?'#FFF4D9':'#082235',weight:3.8,dashArray:'7 3',fill:false},info,'selected',selectedLayer);

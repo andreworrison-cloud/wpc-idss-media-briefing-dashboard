@@ -67,7 +67,7 @@ export async function recoverWinter(board,now,fetcher,loadMissing=true) {
   let missingCount=0;
   for(const a of caps) {
     const property={event_id:a.id,event:a.title,issued:a.sent,effective:a.effective,onset:a.onset,valid_start:a.effective,
-      valid_end:iso(dateMin(a.expires,a.ends)),source_url:a.source_url,area:a.area,office:a.office||a.wfo,family:'Winter',color:alertStyle(a.title).color,label:a.title,hazard:a.title};
+      ends:a.ends,expires:a.expires,valid_end:iso(dateMin(a.expires,a.ends)),source_url:a.source_url,area:a.area,office:a.office||a.wfo,family:'Winter',color:alertStyle(a.title).color,label:a.title,hazard:a.title};
     const g=arrayGeometry(a.geometry).filter(g=>['Polygon','MultiPolygon'].includes(g?.type)), missing=new Set(a.ugc||[]);
     if(g.length&&a.geometry_status==='source polygon') {
       for(const geometry of g)features.push({type:'Feature',geometry,properties:{...property,geometry_basis:'NWS CAP polygon'}});

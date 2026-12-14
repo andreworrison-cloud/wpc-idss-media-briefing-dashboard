@@ -74,7 +74,8 @@ function nationalWarning(record, liveAlerts) {
   for (const a of members) {
     const shapes = Array.isArray(a.geometry) ? a.geometry : a.geometry ? [a.geometry] : [];
     const pieces = shapes.map(geometry => ({type:'Feature', geometry, properties:{
-      event_id:a.id, event:a.title, area:a.area, source_url:a.source_url, valid_end:a.ends || a.expires
+      event_id:a.id, event:a.title, area:a.area, unit:a.unit, source_url:a.source_url, onset:a.onset, ends:a.ends, expires:a.expires,
+      valid_end:Date.parse(a.ends)<Date.parse(a.expires)?a.ends:a.expires
     }})).filter(polygon);
     if (!pieces.length || pieces.length !== shapes.length || /partial|incomplete/i.test(a.geometry_status || '')) complete = false;
     features.push(...pieces);

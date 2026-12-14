@@ -350,7 +350,7 @@ def _alert_event(f,now):
             'ugc':ugc,'states':sorted({z[:2] for z in ugc}),'zone_urls':urls,'geometry':native,
             'geometry_status':'source polygon' if native else 'zone validation pending','issued':stamp(sent),'effective':stamp(eff),
             'onset':stamp(moment(p['onset'])) if p.get('onset') else None,'valid_start':stamp(eff),'valid_end':stamp(min(stop,end)),
-            'expires':stamp(stop),'ends':stamp(end),'source_url':url,'color':ALERT_COLORS[p['event']]}
+            'expires':stamp(stop),'ends':stamp(end) if p.get('ends') else None,'source_url':url,'color':ALERT_COLORS[p['event']]}
 
 
 def _zone(url,at,fetch,*,dated=True):
@@ -454,7 +454,8 @@ def winter_alerts(now,fetch,archive=None):
                 print(f'NWS public zone archive unavailable ({type(exc).__name__} — {str(exc)[:110]}).',flush=True)
         partial=False
         for e in items.values():
-            common={k:e[k] for k in ('event_id','event','issued','effective','onset','valid_start','valid_end','color','source_url','area','office')}
+            # CAP expires controls bulletin visibility. Only ends describes the end of the hazard.
+            common={k:e[k] for k in ('event_id','event','issued','effective','onset','ends','expires','valid_start','valid_end','color','source_url','area','office')}
             common.update(family='Winter',label=e['event'],hazard=e['event'])
             missing=set(e['ugc']);used=[]
             if e['geometry']:
@@ -467,7 +468,8 @@ def winter_alerts(now,fetch,archive=None):
                     missing.discard(z['ugc'])
                     used.append({'type':'Feature','id':e['id']+'/'+z['ugc'],'geometry':z['geometry'],'properties':{
                         **common,'geometry_basis':z.get('basis','NWS forecast zone'),'zone_url':z['url'],'native_zone_url':z['native_url'],'zone_valid_from':z['valid_from'],
-                        'zone_valid_until':z['valid_until'],'ugc':z['ugc'],'name':z['name']}})
+                        'zone_valid_until':z['valid_until'],'ugc':z['ugc'],
+                        'name':e['area'] if z['name']==z['ugc'] and len(e['ugc'])==1 else z['name']}})
             out['features'].extend(used);e['missing_geometry_ugc']=sorted(missing)
             if not e['geometry']:
                 e['geometry_status']='zone geometry unavailable' if not used else 'partial verified zones' if missing else 'verified NWS zones'

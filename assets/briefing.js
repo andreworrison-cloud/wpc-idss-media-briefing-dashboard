@@ -3,11 +3,11 @@ import {mountOverview} from './overview.js?v=20261209';
 import {mountImpactStrip} from './impact-strip.js';
 import {mountFocusDesk} from './focus-desk.js';
 import {currentRadar} from './browser-radar.js';
-import {renderImpacts,selectedExposure,selectExposureFocus,powerLevel,setPowerLevel} from './impacts.js?v=20261127-air';
-import {exposureRecords,currentGroundReports,impactNames} from './impact-logic.js';
+import {renderImpacts,selectedExposure,selectExposureFocus,powerLevel,setPowerLevel} from './impacts.js?v=20261214-times';
+import {exposureRecords,currentGroundReports,impactNames,alertTimes} from './impact-logic.js?v=20261214-times';
 import {inkFor} from './hazard-palette.js';
 import {officeCodes} from './offices.js';
-import {labels,refs,safeURL,isoTime,dayName,readable,moduleState,activeDay,activeOutlook,currentAlerts,priorities,messageState,population,makeBrief,parseScope} from './logic.js';
+import {labels,refs,safeURL,isoTime,dayName,readable,moduleState,activeDay,activeOutlook,currentAlerts,priorities,messageState,population,makeBrief,parseScope} from './logic.js?v=20261214-times';
 import {mountObservationDesk,appendObservedBrief,reportPresentation} from './observed-graphics.js?v=20261209';
 
 const $ = id=>document.getElementById(id);
@@ -160,7 +160,7 @@ function syncControls() {
 }
 async function startMap() {
   try{
-    const {mountCommandMap,MAP_REGIONS}=await import('./command-map.js?v=20261209-map');
+    const {mountCommandMap,MAP_REGIONS}=await import('./command-map.js?v=20261214-times');
     if(MAP_REGIONS)$('region').innerHTML=Object.entries(MAP_REGIONS).map(([key,rec])=>option(key,rec.label||key)).join('');
     $('region').value='CONUS';
     map=mountCommandMap($('atlas'),{basemap:$('base-style').value,basemapControl:false,pointPanel:$('nearby-panel'),
@@ -321,7 +321,7 @@ function renderMessages() {
   $('changes').innerHTML=(bits.length?bits.map(s=>'<p>'+esc(s)+'</p>').join(''):'<p class="empty">Two comparable recent collections are needed for change counts.</p>')+(archived.length?'<details><summary>Archived shift brief · '+esc(ed.slot)+'</summary>'+archived.map(s=>'<h4>'+esc(s.title)+'</h4>'+s.lines.map(t=>'<p>'+esc(t)+'</p>').join('')).join('')+(ed.brief.evidence||[]).map(x=>source(x.url,x.label)).join(' · ')+'</details>':'');
 }
 function renderCatalog() {
-  const q=$('catalog-search').value.trim().toLowerCase(), all=currentAlerts(board).map(a=>({title:a.title,area:a.area||a.states?.join(', '),period:'Expires '+time(a.expires),item:a,href:a.source_url,type:'NWS alert'}));
+  const q=$('catalog-search').value.trim().toLowerCase(), all=currentAlerts(board).map(a=>({title:a.title,area:a.area||a.states?.join(', '),period:alertTimes(a,time).join(' · '),item:a,href:a.source_url,type:'NWS alert'}));
   for(const f of activeOutlook(board)?.features||[]){const a=f.properties||{};all.push({title:a.hazard,area:a.region,period:dayName(a.valid_start_date)+' – '+dayName(a.valid_end_date),item:{...a,geometry:f.geometry},href:a.source_url,type:'WPC outlook'});}
   catalogRows=all.filter(r=>!q||[r.title,r.area,r.item.wfo,r.type].join(' ').toLowerCase().includes(q));
   const n=10,pages=Math.ceil(catalogRows.length/n);catalogPage=Math.max(0,Math.min(catalogPage,pages-1));

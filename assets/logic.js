@@ -1,5 +1,5 @@
 import {eligibleReport,reportEvidence} from './report-evidence.js';
-import {addImpactEvidence, publicWeatherEvidence} from './impact-logic.js';
+import {addImpactEvidence, publicWeatherEvidence, hazardPeriod} from './impact-logic.js?v=20261214-times';
 const hour=3600000, minute=60000;
 export const labels={alerts:'NWS active alerts',reports:'NWS local storm reports via IEM',ero:'WPC Excessive Rainfall Outlook',winter:'WPC Winter Storm Severity Index',outlook:'WPC Days 3–7 Hazards Outlook',messages:'WPC and NWC Key Messages'};
 export const refs={alerts:'https://www.weather.gov/documentation/services-web-alerts',reports:'https://mesonet.agron.iastate.edu/lsr/',ero:'https://origin-east-www-wpc.woc.noaa.gov/qpf/excess_rain.shtml',winter:'https://www.weather.gov/wssi/',outlook:'https://origin-east-www-wpc.woc.noaa.gov/threats/threats.php',messages:'https://www.wpc.ncep.noaa.gov/'};
@@ -119,7 +119,10 @@ export function makeBrief(board,scope,now=Date.now()){
     if(scoped||scope.family)alertLines.push(cap+' matching CAP message'+(cap===1?'':'s')+' in the alert list. Distinct flash-flood warning events are listed separately where identified.'+cite('NWS alert feed',board.sources.alerts.source_url));
     else alertLines.push('At '+isoTime(board.sources.alerts.retrieved_at,true)+', the national NWS collection showed '+total(board.sources.alerts.ffw_count)+' active flash flood warnings'+(Number.isInteger(board.sources.alerts.ffe_count)?', including '+total(board.sources.alerts.ffe_count)+' flash flood emergencies.':'. The flash flood emergency count requires review.')+cite('NWS active alert feed',board.sources.alerts.source_url));
     if((scoped||scope.family)&&unique.length)alertLines.push(unique.length+' reconciled flash flood warning event'+(unique.length===1?'':'s')+' matched the selection.');
-    for(const a of alerts.filter(a=>/warning|emergency/i.test(a.title)).slice(0,2))alertLines.push(a.title+' for '+(a.area||a.states.join(', ')||'the source area')+'. NWS message expires '+isoTime(a.expires,true)+'.'+cite(a.headline||a.title,a.source_url));
+    for(const a of alerts.filter(a=>/warning|emergency/i.test(a.title)).slice(0,2)){
+      const span=a.unit==='CAP message'&&hazardPeriod(a,isoTime);
+      alertLines.push(a.title+' for '+(a.area||a.states.join(', ')||'the source area')+(span?' '+span:'. NWS message expires '+isoTime(a.expires,true))+'.'+cite(a.headline||a.title,a.source_url));
+    }
   }else alertLines.push('The current NWS alert count is unavailable for this brief.');
   alertLines.push(...weather.winter.filter(line=>!alertLines.some(existing=>existing.split(' for ')[0]===line.split(' for ')[0])));
   const sound=[];
@@ -127,7 +130,11 @@ export function makeBrief(board,scope,now=Date.now()){
   if(nationalMessage)sound.push('WPC’s '+nationalMessage.title.replace(/^Key Messages for (?:the )?/i,'')+' briefing highlights the following forecast. “'+nationalMessage.summary.replace(/[.\s]+$/,'')+'.”'+cite(nationalMessage.title,nationalMessage.source_url));
   if(!nationalMessage){
     const warn=alerts.find(a=>a.ffe===true)||alerts.find(a=>/Warning/i.test(a.title));
-    if(warn)sound.push('The National Weather Service has a '+warn.title.toLowerCase()+' in effect for '+(warn.area||warn.states.join(', ')||'the area listed in the warning')+'.'+cite(warn.headline||warn.title,warn.source_url));
+    if(warn){
+      const span=warn.unit==='CAP message'&&hazardPeriod(warn,isoTime);
+      const article=/^[aeiou]/i.test(warn.title)?'an ':'a ';
+      sound.push('The National Weather Service has issued '+article+warn.title.toLowerCase()+' for '+(warn.area||warn.states.join(', ')||'the area listed in the warning')+(span?' '+span:'')+'.'+cite(warn.headline||warn.title,warn.source_url));
+    }
     const obs=reports.find(r=>eligibleReport(r)&&r.impact_flags?.length)||reports.find(eligibleReport);
     if(obs)sound.push('A preliminary NWS report places '+obs.title.toLowerCase()+' near '+obs.city+', '+obs.state+', at '+isoTime(obs.valid,true)+'.'+cite('NWS '+obs.wfo+' preliminary report',obs.source_url));
   }

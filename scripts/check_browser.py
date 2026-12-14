@@ -166,6 +166,11 @@ def check(url):
         snap('map-layers')
         js("document.querySelector('#close-layers').click()")
         view('products');view('sources')
+        wait("document.querySelector('#weather-source-rows').textContent.includes('NWS winter alerts') && document.querySelector('#sources-table').textContent.includes('72 h')", 'Separate winter bulletins, observations and report archive')
+        print('Displayed source coverage:', js("""
+            return [...document.querySelectorAll('#weather-source-rows tbody tr,#sources-table tbody tr')]
+              .map(tr=>tr.cells[0].firstChild.textContent+' / '+tr.cells[1].textContent).join(', ')
+        """),flush=True)
         flagged=js("return qaWeather.observations?.features?.find(r=>r.verificationStatus==='conflicting' && r.eligibleForBrief===false && r.verificationUrl) || null")
         if flagged:
             view('observations')
@@ -214,6 +219,12 @@ def check(url):
         select('winter-layer','winter_alerts')
         if js("return qaWeather.winter.layers?.find(x=>x.id==='winter_alerts')?.features?.some(f=>Date.parse(f.properties.valid_end)>Date.now())"):
             wait("document.querySelector('[data-testid=idss-winter-zone]')", 'NWS winter issuance boundaries')
+            print('Rendered archive zones:', js("""
+                const archived=new Set(qaWeather.winter.layers.find(l=>l.id==='winter_alerts').features
+                    .filter(f=>f.properties.geometry_basis==='NWS public forecast zone archive').map(f=>f.properties.ugc));
+                return [...document.querySelectorAll('[data-testid=idss-winter-zone][data-ugc]')]
+                    .filter(el=>archived.has(el.dataset.ugc)).slice(0,3).map(el=>el.getAttribute('aria-label'));
+            """),flush=True)
         select('winter-layer','wssi_d1')
         if js("return qaWeather.winter.layers?.find(x=>x.id==='wssi_d1')?.status==='ok'"):
             wait("document.querySelector('[data-testid=idss-wssi]')", 'Day 1 WSSI contours')
