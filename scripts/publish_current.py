@@ -1,5 +1,7 @@
 """Replace the IDSS-only current-data pointer after a complete public release is built."""
 import base64
+import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -7,7 +9,13 @@ import subprocess
 REPO = 'andreworrison-cloud/wpc-idss-media-briefing-dashboard'
 REF = 'refs/heads/idss-public-current'
 MARKER = 'Generated IDSS public data only, version 1\n'
-FILES = {'board.json', 'handoff.json', 'idss-publication.txt'}
+PREVIOUS_FILES = {'board.json', 'handoff.json', 'idss-publication.txt'}
+FILES = PREVIOUS_FILES | {'release.json'}
+
+
+def release_manifest(contents):
+    return json.dumps({name:hashlib.sha256(contents[name + '.json']).hexdigest()
+                       for name in ('board', 'handoff')}, sort_keys=True).encode()
 
 
 def publish():
@@ -30,11 +38,16 @@ def publish():
         git('fetch','--no-tags','--depth=1',remote,REF)
         if git('rev-parse','FETCH_HEAD') != previous:
             raise RuntimeError('The data pointer advanced during publication')
-        if (set(git('ls-tree','--name-only',previous).splitlines()) != FILES or
+        if (set(git('ls-tree','--name-only',previous).splitlines()) not in (PREVIOUS_FILES, FILES) or
                 git('show',previous+':idss-publication.txt') != MARKER.strip() or
                 git('show','-s','--format=%ae',previous) != env['GIT_AUTHOR_EMAIL']):
             raise ValueError('The destination contains user-managed content')
     contents = {name:(Path('_site/data')/name).read_bytes() for name in ('board.json','handoff.json')}
+    manifest = release_manifest(contents)
+    contents['release.json'] = manifest
+    if os.environ.get('GITHUB_OUTPUT'):
+        with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+            print('release_sha=' + hashlib.sha256(manifest).hexdigest(), file=output)
     contents['idss-publication.txt'] = MARKER.encode()
     entries = [f'100644 blob {git("hash-object","-w","--stdin",data=contents[name])}\t{name}\n' for name in sorted(contents)]
     tree = git('mktree',data=''.join(entries).encode())

@@ -1,4 +1,4 @@
-import {readRelease,recoverRelease} from './release.js';
+import {readRelease,recoverRelease} from './release.js?v=20261214';
 import {mountOverview} from './overview.js?v=20261209';
 import {mountImpactStrip} from './impact-strip.js';
 import {mountFocusDesk} from './focus-desk.js';
@@ -411,11 +411,9 @@ function moreRecentRadar(candidate,prior){
 async function refresh(){
   if(loading)return; loading=true;$('refresh').disabled=true;
   try{
-    const saved=await readRelease('board',fetch,Date.now(),{onSaved:early=>{
-      if(!board){board=early;render();}
-    }});
-    const publication=board?.recovery?.publicationRevision||board?.revision;
-    const savedTime=Date.parse(saved.revision);
+    const saved=await readRelease('board');
+    const publication=board?.published_at||board?.recovery?.publicationRevision||board?.revision;
+    const savedTime=Date.parse(saved.published_at||saved.revision);
     let active=publication && Date.parse(publication)>=savedTime && board?.recovery?board:saved;
     let radar=moreRecentRadar(board?.weather?.radar,active.weather?.radar);
     const paint=next=>{

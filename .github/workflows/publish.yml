@@ -18,6 +18,7 @@ jobs:
   build:
     outputs:
       revision: ${{ steps.snapshot.outputs.revision }}
+      release_sha: ${{ steps.current.outputs.release_sha }}
       pages_artifact: ${{ steps.snapshot.outputs.pages_artifact }}
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -56,6 +57,7 @@ jobs:
         id: snapshot
         env:
           IDSS_WSSI_CACHE_DIR: ${{ runner.temp }}/idss-wssi
+          IDSS_DATA_ONLY: ${{ github.event_name == 'workflow_dispatch' && !inputs.run_browser_checks }}
         run: |
           python3 scripts/publish.py
           echo "pages_artifact=idss-pages-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
@@ -79,6 +81,7 @@ jobs:
           path: ${{ runner.temp }}/idss-wssi/all-bands-population.json
           key: idss-all-bands-census-v1-${{ steps.snapshot.outputs.full_wssi_key }}
       - name: Publish the reviewed current-data pointer in this repo
+        id: current
         env:
           IDSS_PUBLICATION_TOKEN: ${{ github.token }}
         run: python3 scripts/publish_current.py
@@ -86,7 +89,8 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && !inputs.run_browser_checks
         env:
           REVISION: ${{ steps.snapshot.outputs.revision }}
-        run: python3 -m scripts.verify_pages "https://andreworrison-cloud.github.io/wpc-idss-media-briefing-dashboard/" "$REVISION"
+          RELEASE_SHA: ${{ steps.current.outputs.release_sha }}
+        run: python3 -m scripts.verify_pages "https://andreworrison-cloud.github.io/wpc-idss-media-briefing-dashboard/" "$REVISION" "$RELEASE_SHA"
       - uses: actions/upload-pages-artifact@v4
         if: github.event_name == 'push' || inputs.run_browser_checks
         with:
@@ -123,7 +127,8 @@ jobs:
         env:
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
           REVISION: ${{ needs.build.outputs.revision }}
-        run: python3 -m scripts.verify_pages "$PAGE_URL" "$REVISION"
+          RELEASE_SHA: ${{ needs.build.outputs.release_sha }}
+        run: python3 -m scripts.verify_pages "$PAGE_URL" "$REVISION" "$RELEASE_SHA"
       - name: Exercise the briefing map and reports in Chrome
         if: github.event_name == 'push' || inputs.run_browser_checks
         env:
@@ -136,3 +141,20 @@ jobs:
           path: browser-check/*.png
           retention-days: 3
           if-no-files-found: ignore
+  cleanup:
+    name: Clean superseded IDSS files
+    needs: deploy
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prune old IDSS deployment packages and caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/clean_publication.py

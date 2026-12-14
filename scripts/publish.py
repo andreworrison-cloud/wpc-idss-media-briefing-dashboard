@@ -1,6 +1,7 @@
 """Build a static Pages release from the dedicated IDSS collector's public products."""
 import hashlib
 import json
+import os
 import re
 import shutil
 import tempfile
@@ -217,6 +218,7 @@ def publish():
     from impact_pipeline import collect_impacts
     from weather_layers import collect_weather
     from weather_exposure import add_weather_exposure
+    from winter_layers import prepare_wssi_display
     board, handoff = snapshots()
     now = datetime.now(timezone.utc)
     radar_images = {}
@@ -227,19 +229,21 @@ def publish():
         board['weather'] = layers.result()
     board['impacts']['aviation'] = recover_public_aviation(board['impacts']['aviation'], datetime.now(timezone.utc))
     add_weather_exposure(board, datetime.now(timezone.utc))
+    prepare_wssi_display(board, datetime.now(timezone.utc))
+    board['published_at'] = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00','Z')
     # Publish only the explicitly listed viewer files and approved snapshot documents.
     # Actions uploads the completed directory only after this script exits successfully.
     with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
         output = Path(tmp) / 'public'
-        (output / 'assets').mkdir(parents=True)
-        (output / 'data').mkdir()
-        shutil.copyfile(ROOT / 'index.html', output / 'index.html')
-        for name in ASSETS:
-            dest = output / 'assets' / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / 'assets' / name, dest)
-        build_center_index(output / 'assets' / GENERATED_CENTER_INDEX)
-        package_radar_frame(board['weather'].get('radar'), radar_images, output / 'assets')
+        (output / 'data').mkdir(parents=True)
+        if os.environ.get('IDSS_DATA_ONLY') != 'true':
+            shutil.copyfile(ROOT / 'index.html', output / 'index.html')
+            for name in ASSETS:
+                dest = output / 'assets' / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / 'assets' / name, dest)
+            build_center_index(output / 'assets' / GENERATED_CENTER_INDEX)
+            package_radar_frame(board['weather'].get('radar'), radar_images, output / 'assets')
         for name, document in [('board', board), ('handoff', handoff)]:
             (output / 'data' / f'{name}.json').write_text(json.dumps(document, ensure_ascii=False, separators=(',', ':'), allow_nan=False), encoding='utf-8')
         destination = ROOT / '_site'

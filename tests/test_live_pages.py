@@ -1,7 +1,11 @@
 import unittest
+import hashlib
+import json
+from unittest.mock import patch
 
 from scripts.publish import SOURCES
-from scripts.verify_pages import validate_release
+from scripts.publish_current import release_manifest
+from scripts.verify_pages import read_current, validate_release
 
 
 class PublicReleaseTests(unittest.TestCase):
@@ -15,6 +19,23 @@ class PublicReleaseTests(unittest.TestCase):
     def test_exact_published_snapshot_preserves_partial_source_status(self):
         self.board['health']['alerts']['status'] = 'partial'
         validate_release(self.home, self.board, self.home, self.revision)
+
+    def test_public_documents_must_match_even_when_the_collector_time_is_unchanged(self):
+        board = json.dumps(self.board).encode()
+        handoff = b'{"edition":null}'
+        manifest = release_manifest({'board.json':board, 'handoff.json':handoff})
+        digest = hashlib.sha256(manifest).hexdigest()
+        with patch('scripts.verify_pages.read', side_effect=[manifest,board,handoff]):
+            self.assertEqual(read_current('?t=123',digest), self.board)
+        with patch('scripts.verify_pages.read', side_effect=[manifest,board+b' ']):
+            with self.assertRaisesRegex(ValueError, 'public board'):
+                read_current('?t=123',digest)
+        with patch('scripts.verify_pages.read', side_effect=[manifest,board,b'{}']):
+            with self.assertRaisesRegex(ValueError, 'public handoff'):
+                read_current('?t=123',digest)
+        with patch('scripts.verify_pages.read', return_value=b'{}'):
+            with self.assertRaisesRegex(ValueError, 'manifest'):
+                read_current('?t=123',digest)
 
     def test_default_home_and_cached_snapshot_fail_the_public_check(self):
         with self.assertRaisesRegex(ValueError, 'homepage'):
