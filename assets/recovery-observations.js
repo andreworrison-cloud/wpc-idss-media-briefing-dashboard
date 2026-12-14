@@ -4,6 +4,7 @@ const HOUR=3600000, stamp=t=>new Date(t).toISOString();
 const bulletin=/^https:\/\/mesonet\.agron\.iastate\.edu\/api\/1\/nwstext\/(\d{12})-[A-Z0-9]{4}-[A-Z0-9]{6}-LSR[A-Z0-9]{2,3}(?:-[A-Z0-9]{3})?$/;
 const abbreviations='AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY PR VI AS GU MP UM'.split(' ');
 const jurisdictions=new Set(abbreviations);
+const reportAreas=new Set([...jurisdictions,'AT','Great Lakes','Gulf waters','Pacific waters','No state listed']);
 const effects=new Set('tornado|flash flood|flood|coastal flood|lakeshore flooding|landslide|debris flow|avalanche|storm surge|thunderstorm wind damage|non-thunderstorm wind damage|high surf|rip currents|ice storm|blizzard|snow squall|extreme cold|excessive heat|heat|tropical cyclone|wildfire|downburst|dust storm|blowing dust|dense fog|fog|other local storm report|waterspout|funnel cloud|landspout|marine high winds|tsunami|lightning|seiche|sneaker wave'.split('|'));
 const types={
   snow:['snow','snowfall','Snowfall','in'], 'heavy snow':['snow','snowfall','Snowfall','in'], sleet:['snow','sleet','Sleet accumulation','in'],
@@ -27,7 +28,8 @@ const latest=(rows,k)=>rows.reduce((best,r)=>Date.parse(r[k])>Date.parse(best||'
 function coordinates(row) {
   const {lat,lon,state}=row;
   const bounds={AT:[17,51,-83,-60],AK:[50,73,-180,-128],HI:[18,30,-180,-154],PR:[17,19.5,-68.5,-65],VI:[17,19.5,-65.5,-64],GU:[12,15,143,146],MP:[13,22,143,147],AS:[-16,-10,-173,-167]};
-  const [s,n,w,e]=bounds[state]||[23,51,-130,-60];
+  const waters={'Great Lakes':[41,50,-94,-74],'Gulf waters':[18,32,-99,-80],'Pacific waters':[15,73,-180,-115],'No state listed':[-16,73,-180,180]};
+  const [s,n,w,e]=bounds[state]||waters[state]||[23,51,-130,-60];
   return Number.isFinite(lat)&&Number.isFinite(lon)&&s<=lat&&lat<=n&&((w<=lon&&lon<=e)||(state==='AK'&&lon>=170&&lon<=180))?[lat,lon]:[null,null];
 }
 function archiveRows(source, now) {
@@ -40,7 +42,7 @@ function archiveRows(source, now) {
     if(!Number.isFinite(issued)||!Number.isFinite(observed)) {partial=true;continue;}
     if(observed<cutoff-48*HOUR||observed>cutoff||issued>cutoff||item.revision==='withdrawal')continue;
     const id=bulletin.exec(item.source_url)?.[1];
-    if(!id||id!==stamp(issued).replace(/[-:T]/g,'').slice(0,12)||!item.id||(!jurisdictions.has(item.state)&&item.state!=='AT')||
+    if(!id||id!==stamp(issued).replace(/[-:T]/g,'').slice(0,12)||!item.id||!reportAreas.has(item.state)||
       item.revision_match==='unmatched'||observed>issued||rows.has(item.id)) {partial=true;continue;}
     rows.set(item.id,item);
   }
@@ -96,7 +98,7 @@ function groundReports(old,source,rows,cutoff,partial) {
     if(Date.parse(r.valid)<cutoff-24*HOUR)continue;
     const categories=Object.keys(groundLabels).filter(k=>(r.impact_flags||[]).includes(groundLabels[k]));
     if(!categories.length)continue;
-    if(!jurisdictions.has(r.state)){partial=true;continue;}
+    if(!reportAreas.has(r.state)){partial=true;continue;}
     for(const k of categories)counts[k]=(counts[k]||0)+1;
     const [latitude,longitude]=coordinates(r), hazard=r.title||'Local storm report';
     items.push({id:r.id,title:categories.map(k=>groundLabels[k]).join(' · '),location:r.city||r.county||r.state,county:r.county,state:r.state,

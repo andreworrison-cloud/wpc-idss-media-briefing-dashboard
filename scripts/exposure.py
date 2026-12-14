@@ -195,8 +195,8 @@ def _get_catalog():
         return ""
 
 
-def _current_zone_ids(centers, edition, wanted, cache_dir):
-    """Read only the selected zones from a new official edition. Caches contain reviewed public ZIP bytes."""
+def verified_zone_archive(edition, cache_dir=None):
+    """Return the NWS zone ZIP only if it matches the catalog checksum."""
     stamp = edition["md5"]
     path = Path(cache_dir) / f"{edition['filename'][:-4]}-{stamp}.zip" if cache_dir else None
     raw = None
@@ -226,6 +226,11 @@ def _current_zone_ids(centers, edition, wanted, cache_dir):
             finally:
                 if temp_path is not None:
                     temp_path.unlink(missing_ok=True)
+    return raw
+
+
+def _current_zone_ids(centers, edition, wanted, cache_dir):
+    raw = verified_zone_archive(edition, cache_dir)
     from shapefile import ShapefileException
 
     try:

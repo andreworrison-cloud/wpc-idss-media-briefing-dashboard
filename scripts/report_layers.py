@@ -41,7 +41,9 @@ NAMES = "Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delawar
     "|"
 )
 STATES = dict(zip(NAMES, ABBR))
-MARINE_AREAS = {"AT": "Atlantic waters"}
+MARINE_AREAS = {"AT": "Atlantic waters", "Great Lakes": "Great Lakes", "Gulf waters": "Gulf waters",
+                "Pacific waters": "Pacific waters"}
+NONSTATE_AREAS = set(MARINE_AREAS) | {"No state listed"}
 OFFSET = {
     "UTC": 0,
     "GMT": 0,
@@ -240,6 +242,10 @@ def coordinates(lat, lon, state):
         "MP": (13, 22, 143, 147),
         "AS": (-16, -10, -173, -167),
         "AT": (17, 51, -83, -60),
+        "Great Lakes": (41, 50, -94, -74),
+        "Gulf waters": (18, 32, -99, -80),
+        "Pacific waters": (15, 73, -180, -115),
+        "No state listed": (-16, 73, -180, 180),
     }
     south, north, west, east = bounds.get(state, (23, 51, -130, -60))
     if south <= y <= north and (west <= x <= east or (state == "AK" and 170 <= x <= 180)):
@@ -391,7 +397,8 @@ LSR_AMOUNT = re.compile(r"^[MEU]?(" + NUM + r")\s*(" + UNITS + r")\b", re.I)
 
 
 def event_words(name):
-    words = {"tstm": "thunderstorm", "wnd": "wind", "gst": "gust", "dmg": "damage", "hvy": "heavy"}
+    words = {"tstm": "thunderstorm", "wnd": "wind", "gst": "gust", "dmg": "damage", "hvy": "heavy",
+             "rain": "rainfall"}
     return tuple(words.get(w, w) for w in re.findall("[a-z]+", name.lower()))
 
 
@@ -546,7 +553,9 @@ def lsr_rows(board, end):
             not match
             or match[1] != issued.strftime("%Y%m%d%H%M")
             or not isinstance(state, str)
-            or (state not in ABBR and state not in MARINE_AREAS)
+            or (state not in ABBR and state not in NONSTATE_AREAS)
+            or (state in NONSTATE_AREAS and state != "AT" and
+                (item.get("states") != [] or coordinates(item.get("lat"),item.get("lon"),state)[0] is None))
             or not isinstance(item.get("id"), str)
             or not item["id"]
             or item.get("revision_match") == "unmatched"
@@ -595,6 +604,10 @@ def lsr_rows(board, end):
         if instant(row["issuedAt"]) <= cutoff:
             rows[row["id"]] = row
     info["status"] = "partial" if partial else "ok"
+    info["withoutState"] = sum(row["state"] in NONSTATE_AREAS for row in rows.values())
+    if info["withoutState"]:
+        info["note"] = (f'{info["withoutState"]} reports have no assigned state. '
+                        'They appear in the national inventory and are excluded from state totals.')
     return list(rows.values()), info
 
 
@@ -921,10 +934,19 @@ def merge_tables(machine, display):
         return display, False
     mg = defaultdict(list)
     dg = defaultdict(list)
-    for r in machine:
-        mg[join_key(r)].append(r)
     for r in display:
         dg[join_key(r)].append(r)
+    for r in machine:
+        key = join_key(r)
+        # A compact reading exactly halfway between two hundredths can be
+        # printed either way. Use the lower bin only with matching local
+        # evidence and no corresponding entry in the ordinary upper bin.
+        if key[0] == "liquid" and key[2] is not None and abs(key[2] - r["value"] - .005) < 1e-8:
+            lower = (*key[:2], round(key[2] - .01, 2), key[3])
+            if (not any(match_strength(r, v) for v in dg.get(key, ()))
+                    and any(match_strength(r, v) >= 2 for v in dg.get(lower, ()))):
+                key = lower
+        mg[key].append(r)
     out = []
     ambiguous = False
     for key, rows in mg.items():

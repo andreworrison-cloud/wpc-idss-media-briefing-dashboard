@@ -353,9 +353,9 @@ def _alert_event(f,now):
             'expires':stamp(stop),'ends':stamp(end),'source_url':url,'color':ALERT_COLORS[p['event']]}
 
 
-def _zone(url,at,fetch):
+def _zone(url,at,fetch,*,dated=True):
     if not ISOS.fullmatch(url):raise ValueError('Invalid NWS source zone URL.')
-    q=url+'?'+urlencode({'effective':stamp(at)})
+    q=url+'?'+urlencode({'effective':stamp(at)}) if dated else url
     f=doc(q,fetch);a=f.get('properties') or {};m=ISOS.fullmatch(url)
     if f.get('type')!='Feature' or f.get('id')!=url or a.get('id')!=m[2] or a.get('type') not in ('public','county','fire','coastal','offshore','land','marine'):
         raise ValueError('NWS returned a different forecast zone.')
@@ -365,7 +365,48 @@ def _zone(url,at,fetch):
             'geometry':display_zone(f.get('geometry'))}
 
 
-def winter_alerts(now,fetch):
+def zone_archive_shapes(urls, now):
+    """Resolve only CAP-linked public zones using the same NWS edition as Census."""
+    import exposure
+    from exposure_reference import zone_reader
+    requested = {ISOS.fullmatch(u)[2]:u for u in urls if ISOS.fullmatch(u)
+                 and ISOS.fullmatch(u)[1] in ('public','forecast') and ISOS.fullmatch(u)[2][2]=='Z'}
+    if not requested:
+        return {}
+    edition = exposure.catalog_edition(exposure._get_catalog(), now)
+    if not edition:
+        return {}
+    data = exposure.verified_zone_archive(edition)
+    shapes = {}
+    with zone_reader(data,edition['filename']) as reader:
+        for record in reader.iterRecords():
+            p = record.as_dict()
+            code = p['STATE']+'Z'+p['ZONE']
+            if code not in requested:
+                continue
+            if p['STATE_ZONE'] != p['STATE']+p['ZONE']:
+                raise ValueError('Mismatched NWS archive zone')
+            geom = display_zone(reader.shape(record.oid).__geo_interface__)
+            polygons = [geom['coordinates']] if geom['type']=='Polygon' else geom['coordinates']
+            shapes.setdefault(code,[]).extend(polygons)
+    # The catalog supplies an effective date. Limit reuse to this snapshot
+    # and recheck the catalog before using the file on a different UTC date.
+    until = min(now+timedelta(minutes=30), (now+timedelta(days=1)).replace(hour=0,minute=0,second=0,microsecond=0))
+    origin = 'https://www.weather.gov/source/gis/Shapefiles/WSOM/'+edition['filename']
+    return {requested[code]:{'url':requested[code],'native_url':origin,'ugc':code,'name':code,
+            'valid_from':edition['effective'],'valid_until':stamp(until),'basis':'NWS public forecast zone archive',
+            'geometry':{'type':'MultiPolygon','coordinates':parts}} for code,parts in shapes.items()}
+
+
+def resolve_zone(url, at, fetch):
+    try:
+        return _zone(url,at,fetch)
+    except (OSError,KeyError,IndexError,TypeError,ValueError) as exc:
+        print(f'Zone {url.rsplit("/",1)[-1]} dated lookup failed ({str(exc)[:110]}). Checking current record.',flush=True)
+        return _zone(url,at,fetch,dated=False)
+
+
+def winter_alerts(now,fetch,archive=None):
     out=layer_base('winter_alerts','NWS winter warnings, watches and advisories','https://www.weather.gov/',ALERT_COLORS.items())
     out.update(scope='National including Alaska, Hawaii and U.S. territories',product='NWS active CAP messages',style='fill',events=[],feature_count=0,
         event_count=None,display_notice=DISPLAY_NOTICE)
@@ -395,10 +436,22 @@ def winter_alerts(now,fetch):
         urls=sorted({u for e in items.values() if not e['geometry'] and e['event']!='Snow Squall Warning' for u in e['zone_urls']})
         zones={}
         with cf.ThreadPoolExecutor(max_workers=8) as pool:
-            jobs={pool.submit(_zone,u,now,fetch):u for u in urls}
+            jobs={pool.submit(resolve_zone,u,now,fetch):u for u in urls}
             for job,u in jobs.items():
                 try:zones[u]=job.result()
-                except (OSError,KeyError,IndexError,TypeError,ValueError):pass
+                except (OSError,KeyError,IndexError,TypeError,ValueError) as exc:
+                    print(f'Zone {u.rsplit("/",1)[-1]} current lookup failed ({str(exc)[:110]}).',flush=True)
+        missing_urls=set(urls)-zones.keys()
+        if missing_urls and archive:
+            try:
+                recovered=archive(missing_urls,now)
+                for u,z in recovered.items():
+                    if u in missing_urls and z['ugc']==ISOS.fullmatch(u)[2] and z['url']==u:
+                        zones[u]=z
+                        print(f"Verified {z['ugc']} in NWS catalog edition {z['valid_from']}.",flush=True)
+            except Exception as exc:
+                # Preserve verified API zones when the independent archive is unavailable.
+                print(f'NWS public zone archive unavailable ({type(exc).__name__} — {str(exc)[:110]}).',flush=True)
         partial=False
         for e in items.values():
             common={k:e[k] for k in ('event_id','event','issued','effective','onset','valid_start','valid_end','color','source_url','area','office')}
@@ -413,7 +466,7 @@ def winter_alerts(now,fetch):
                     if not z:continue
                     missing.discard(z['ugc'])
                     used.append({'type':'Feature','id':e['id']+'/'+z['ugc'],'geometry':z['geometry'],'properties':{
-                        **common,'geometry_basis':'NWS forecast zone','zone_url':z['url'],'native_zone_url':z['native_url'],'zone_valid_from':z['valid_from'],
+                        **common,'geometry_basis':z.get('basis','NWS forecast zone'),'zone_url':z['url'],'native_zone_url':z['native_url'],'zone_valid_from':z['valid_from'],
                         'zone_valid_until':z['valid_until'],'ugc':z['ugc'],'name':z['name']}})
             out['features'].extend(used);e['missing_geometry_ugc']=sorted(missing)
             if not e['geometry']:
@@ -421,7 +474,9 @@ def winter_alerts(now,fetch):
             partial|=bool(missing)
         out.update(events=list(items.values()),feature_count=len(out['features']),zone_count=len(zones),
                    status='partial' if partial else 'ok',levels=list(dict.fromkeys(e['event'] for e in items.values())))
-        if partial:out['issues']=['Some active alert areas lack a verified current boundary.']
+        if partial:
+            codes=sorted({c for e in items.values() for c in e['missing_geometry_ugc']})
+            out['issues']=['No verified current boundary for '+', '.join(codes[:10])+(' and other zones.' if len(codes)>10 else '.')]
     except (IndexError,KeyError,TypeError,ValueError,OSError) as exc:out['issues']=[str(exc)[:180]]
     return out
 
@@ -483,7 +538,7 @@ def collect(now=None,fetch=_get):
     choices.extend((('ice025' if v=='ice' else 'snow'+v)+f'_d{day}',(day-1)*5+offset,day,v)
         for day in (1,2,3) for offset,v in enumerate(('4','8','12','ice'),1))
     with cf.ThreadPoolExecutor(max_workers=6) as pool:
-        jobs=[pool.submit(winter_alerts,at,fetch)]+[pool.submit(categorical,c,at,fetch) for c in choices]
+        jobs=[pool.submit(winter_alerts,at,fetch,zone_archive_shapes if fetch is _get else None)]+[pool.submit(categorical,c,at,fetch) for c in choices]
         jobs.extend(pool.submit(snowpack,i,at,fetch) for i in ('snow_depth','snow_swe'))
         layers=[j.result() for j in jobs]
     valid=sum(l['status'] in ('ok','none') for l in layers)

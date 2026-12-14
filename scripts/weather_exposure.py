@@ -191,3 +191,19 @@ def add_weather_exposure(board, now):
         groups['winter_alerts'] = winter_issuances(centers, events, zones, checked, now)
         complete = {r['label'] for r in groups['winter_alerts'] if r['status'] == 'current'}
         groups['alerts'] = [r for r in groups.get('alerts', []) if r.get('label') not in complete]
+    # The initial Census pass precedes the independently verified all-band
+    # WSSI publication. Summarize the actual records sent to the viewer.
+    coverage = exposure['coverage'].get('groups') or {}
+    records = [r for rows in groups.values() for r in rows]
+    alert_coverage = coverage.get('alerts', {})
+    ready = (
+        all(coverage.get(k, {}).get('status') == 'current' for k in ('alerts','ero','outlook','winter'))
+        and alert_coverage.get('land_warning_records') == alert_coverage.get('complete_estimates')
+        and all(r.get('status') == 'current' for r in records)
+        and md.get('status') in ('ok','current','none')
+        and al.get('status') in ('ok','current','none')
+    )
+    if ready:
+        exposure['status'] = 'current'
+    elif any(r.get('status') in exp.AVAILABLE for r in records):
+        exposure['status'] = 'partial'

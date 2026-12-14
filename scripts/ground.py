@@ -32,6 +32,7 @@ IMPACTS = {
     "roadClosure": "Road closure reported",
 }
 LEGACY_IMPACTS = {"rescue", "strandedVehicle", "roadClosure"}
+REPORT_AREAS = JURISDICTIONS | {"AT", "Great Lakes", "Gulf waters", "Pacific waters", "No state listed"}
 BULLETIN = re.compile(re.escape(PRODUCT) + r"(\d{12})-[A-Z0-9]{4}-[A-Z0-9]{6}-LSR[A-Z0-9]{2,3}(?:-[A-Z0-9]{3})?")
 WHERE_US = "state IN (" + ",".join(f"'{ab}'" for ab in sorted(JURISDICTIONS)) + ")"
 FIELDS = "gaugelid,status,location,waterbody,state,obstime,observed,units,latitude,longitude,idp_filedate"
@@ -286,7 +287,7 @@ def classify_reports(board, now):
             continue
         url, rid = text(row.get("source_url")), text(row.get("id"))
         match = BULLETIN.fullmatch(url)
-        if not match or match[1] != issued.strftime("%Y%m%d%H%M") or not rid or text(row.get("state")) not in JURISDICTIONS or issued < observed:
+        if not match or match[1] != issued.strftime("%Y%m%d%H%M") or not rid or text(row.get("state")) not in REPORT_AREAS or issued < observed:
             partial = True
             continue
         if row.get("revision_match") == "unmatched":

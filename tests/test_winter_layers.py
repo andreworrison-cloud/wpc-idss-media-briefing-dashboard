@@ -53,6 +53,39 @@ def obs(now=NOW,flip=False,body=None):
         return b({'features':[{'attributes':{'idp_validtime':d,'idp_issueddate':d,'idp_filedate':d+(1 if flip and hits[0]>1 else 0),'objectid':1,'name':'test.grib2'}}]})
     return w.snowpack('snow_depth',now,get)
 class WinterChecks(unittest.TestCase):
+ def test_live_zone_fallback_still_checks_identity_and_valid_time(self):
+    url='https://api.weather.gov/zones/forecast/MIZ056'
+    def get(u):
+        if '?' in u:raise OSError('dated lookup failed')
+        return b(zone(u,'MIZ056'))
+    self.assertEqual(w.resolve_zone(url,NOW,get)['native_url'],url)
+    with self.assertRaises(ValueError):
+        w.resolve_zone(url,NOW,lambda u:b(zone(u,'MIZ057')))
+
+ def test_verified_forecast_zone_archive_only_fills_linked_areas(self):
+    import io,zipfile,hashlib,shapefile
+    streams={k:io.BytesIO() for k in ('shp','shx','dbf')}
+    with shapefile.Writer(**streams,shapeType=shapefile.POLYGON) as writer:
+        for k in ('STATE','ZONE','STATE_ZONE'):writer.field(k,'C',10)
+        writer.poly(TRI['coordinates'])
+        writer.record('MI','056','MI056')
+    buf=io.BytesIO()
+    with zipfile.ZipFile(buf,'w') as bundle:
+        for k,fobj in streams.items():bundle.writestr('z_16ap26.'+k,fobj.getvalue())
+    raw=buf.getvalue()
+    digest=hashlib.md5(raw,usedforsecurity=False).hexdigest()
+    catalog='<tr><td>16 April 2026</td><td><a href="/source/gis/Shapefiles/WSOM/z_16ap26.zip">data</a></td><td>'+digest+'</td></tr>'
+    def get(url):
+        if '/alerts/active' in url:return b(feats([cap(zone='MIZ056')],updated='2026-11-24T23:20:00Z'))
+        raise OSError('unavailable')
+    with patch('exposure._get_catalog',return_value=catalog),patch('exposure.urlopen',return_value=io.BytesIO(raw)):
+        layer=w.winter_alerts(NOW,get,w.zone_archive_shapes)
+        self.assertEqual(layer['status'],'ok')
+        self.assertEqual(layer['features'][0]['properties']['ugc'],'MIZ056')
+        self.assertFalse(layer['events'][0]['missing_geometry_ugc'])
+    with patch('exposure._get_catalog',return_value=catalog),patch('exposure.urlopen',return_value=io.BytesIO(raw+b'X')):
+        self.assertEqual(w.winter_alerts(NOW,get,w.zone_archive_shapes)['status'],'partial')
+
  @patch.object(w.time,'sleep')
  def test_temporary_noaa_gateway_failure_retries_the_same_page(self, pause):
     import io
