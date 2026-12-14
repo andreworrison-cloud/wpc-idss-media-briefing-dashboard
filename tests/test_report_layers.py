@@ -76,6 +76,21 @@ def event(title="Hail", value=1, unit="in", **overrides):
 
 
 class ProductTests(unittest.TestCase):
+    @patch.object(m, "sleep")
+    def test_retry_only_temporary_archive_errors_in_same_window(self, pause):
+        down = m.HTTPError(m.BULK, 503, "Temporary", {}, None)
+        with patch.object(m, "fetch", side_effect=[down, archive({})]) as read:
+            _, info = m.pns_rows(END)
+            self.assertEqual(info["status"], "ok")
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual(read.call_args_list[0], read.call_args_list[1])
+        pause.assert_called_once_with(2)
+        for code, headers, expected in [(502, {}, 2), (403, {}, 1), (503, {"Retry-After":"60"}, 1)]:
+            with self.subTest(code=code), patch.object(
+                    m, "fetch", side_effect=m.HTTPError(m.BULK, code, "Error", headers, None)) as read:
+                rows, info = m.pns_rows(END)
+                self.assertEqual((rows, info["status"], read.call_count), ([], "unavailable", expected))
+
     def test_compact_and_extended_exact_match_once(self):
         rows, kind, _ = parse("""...SNOWFALL REPORTS...
 Location                     Amount    Time/Date       Provider

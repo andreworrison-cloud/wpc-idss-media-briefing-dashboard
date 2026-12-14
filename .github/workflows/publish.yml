@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           cache: pip
@@ -41,14 +41,14 @@ jobs:
         run: node --test tests/*.test.mjs
       - name: Restore the last verified WSSI polygon file
         id: wssi_cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: ${{ runner.temp }}/idss-wssi/native.json.gz
           key: idss-wssi-lookup-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: idss-wssi-native-v1-
       - name: Restore the last verified all-category Census calculation
         id: all_bands_cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: ${{ runner.temp }}/idss-wssi/all-bands-population.json
           key: idss-all-bands-lookup-${{ github.run_id }}-${{ github.run_attempt }}
@@ -70,13 +70,13 @@ jobs:
           fi
       - name: Save the newly verified WSSI issuance
         if: steps.snapshot.outputs.wssi_key != '' && steps.snapshot.outputs.wssi_key != steps.wssi_cache.outputs.cache-matched-key
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: ${{ runner.temp }}/idss-wssi/native.json.gz
           key: ${{ steps.snapshot.outputs.wssi_key }}
       - name: Save the Census calculation for this WSSI issue
         if: steps.snapshot.outputs.full_wssi_key != '' && format('idss-all-bands-census-v1-{0}', steps.snapshot.outputs.full_wssi_key) != steps.all_bands_cache.outputs.cache-matched-key
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: ${{ runner.temp }}/idss-wssi/all-bands-population.json
           key: idss-all-bands-census-v1-${{ steps.snapshot.outputs.full_wssi_key }}
