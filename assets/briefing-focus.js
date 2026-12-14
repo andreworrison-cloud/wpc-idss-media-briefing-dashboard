@@ -125,7 +125,7 @@ function winterIndex(record, layer, now) {
       !sameTime(layer.valid_start,record.valid_start) || !sameTime(layer.valid_end,record.valid_end)) return null;
   const features = (layer.features || []).filter(polygon);
   if (!features.length) return null;
-  const drawn = new Set(features.map(f => f.properties?.objectid));
+  const drawn = new Set(features.flatMap(f => f.properties?.source_objectids || [f.properties?.objectid]));
   const complete = features.length === layer.features.length && !layer.collapsed_display_rings &&
     (layer.expected_objectids || []).every(id => drawn.has(id));
   return choice(record, layer.source_url, {

@@ -1,4 +1,5 @@
-"""Confirm that GitHub Pages is serving the briefing release this job built."""
+"""Verify the deployed viewer and the exact two public documents it loads."""
+import hashlib
 import json
 import sys
 import time
@@ -8,6 +9,9 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from scripts.publish import SOURCES
+from scripts.publish_current import REPO, REF
+
+CURRENT = f'https://raw.githubusercontent.com/{REPO}/{REF.removeprefix("refs/heads/")}/'
 
 
 def validate_release(html, board, expected_html, revision):
@@ -33,17 +37,38 @@ def read(url):
         return response.read()
 
 
-def verify(page_url, revision):
+def read_current(query, release_sha):
+    manifest = read(CURRENT + 'release.json' + query)
+    if hashlib.sha256(manifest).hexdigest() != release_sha:
+        raise ValueError('The public data manifest has not reached this publication yet')
+    hashes = json.loads(manifest)
+    documents = {}
+    for name in ('board', 'handoff'):
+        data = read(CURRENT + name + '.json?v=' + hashes[name])
+        if hashlib.sha256(data).hexdigest() != hashes[name]:
+            raise ValueError(f'The public {name} differs from the reviewed data')
+        documents[name] = json.loads(data)
+    if not isinstance(documents['handoff'], dict) or set(documents['handoff']) != {'edition'}:
+        raise ValueError('Invalid public shift handoff')
+    return documents['board']
+
+
+def verify(page_url, revision, release_sha):
     root = page_url.rstrip('/') + '/'
-    expected_html = (Path(__file__).resolve().parents[1] / 'index.html').read_bytes()
+    checkout = Path(__file__).resolve().parents[1]
+    expected_html = (checkout / 'index.html').read_bytes()
+    reader = (checkout / 'assets/release.js').read_bytes()
     for attempt in range(8):
         query = '?' + urlencode({'revision': revision, 'probe': time.time_ns()})
         try:
             html = read(root + query)
-            board = json.loads(read(root + 'data/board.json' + query))
+            if read(root + 'assets/release.js' + query) != reader:
+                raise ValueError('The public data reader differs from the briefing viewer')
+            board = read_current(query, release_sha)
             validate_release(html, board, expected_html, revision)
             states = ', '.join(f"{name} {board['health'][name]['status']}" for name in sorted(SOURCES))
-            print(f'Verified public IDSS revision {revision}. {states}', flush=True)
+            print(f"Verified public IDSS revision {revision}, published {board.get('published_at')}. "
+                  f"Board and handoff checksums match. {states}", flush=True)
             return
         except (HTTPError, URLError, OSError, ValueError, KeyError, TypeError) as exc:
             if attempt == 7:
@@ -53,4 +78,4 @@ def verify(page_url, revision):
 
 
 if __name__ == '__main__':
-    verify(sys.argv[1], sys.argv[2])
+    verify(sys.argv[1], sys.argv[2], sys.argv[3])

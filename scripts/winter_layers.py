@@ -58,7 +58,7 @@ def moment(s):
         return datetime.fromtimestamp(s/1000, UTC)
     if not isinstance(s,str):
         raise ValueError('Missing source time.')
-    for fmt in ('%Y-%m-%d %H%MZ','%HZ %m/%d/%y','%HZ %m/%d/%Y','%Y-%m-%d %H:%M:%S'):
+    for fmt in ('%HZ %Y/%m/%d','%Y-%m-%d %H%MZ','%HZ %m/%d/%y','%HZ %m/%d/%Y','%Y-%m-%d %H:%M:%S'):
         try:
             return datetime.strptime(s,fmt).replace(tzinfo=UTC)
         except ValueError:
@@ -141,6 +141,38 @@ def geometry(g,display=False):
     return ({'type':'Polygon','coordinates':out[0]} if len(out)==1 else {'type':'MultiPolygon','coordinates':out}),collapsed
 
 
+def wssi_polygons(index, fetch):
+    """Read native polygons in object-ID order, then reconcile with the layer inventory."""
+    records = []
+    page_size = 1500
+    edition = None
+    while True:
+        url = query(WSSI, index, where='1=1', outFields=WSSI_FIELDS+',idp_filedate',
+                    returnGeometry='true', outSR='4326', f='geojson', orderByFields='objectid ASC',
+                    resultOffset=len(records), resultRecordCount=page_size)
+        data = json.loads(fetch(url))
+        if data.get('error') or data.get('type') != 'FeatureCollection' or not data.get('features'):
+            raise ValueError('Incomplete WSSI polygon page.')
+        for feature in data['features']:
+            attrs = feature['properties']
+            oid = attrs['objectid']
+            if type(oid) is not int or (records and oid <= records[-1]['properties']['objectid']):
+                raise ValueError('Unordered or duplicate WSSI polygon.')
+            identity = tuple(attrs.get(k) for k in ('issue_time','start_time','end_time','idp_filedate'))
+            if edition is not None and identity != edition:
+                raise ValueError('WSSI issuance changed during transfer.')
+            edition = identity
+            records.append(feature)
+        if not (data.get('exceededTransferLimit') or (data.get('properties') or {}).get('exceededTransferLimit')):
+            break
+        if len(records) >= 60000:
+            raise ValueError('WSSI collection exceeds the polygon budget.')
+    inventory = doc(query(WSSI, index, where='1=1', returnIdsOnly='true', f='json'), fetch)
+    if sorted(inventory.get('objectIds') or []) != [f['properties']['objectid'] for f in records]:
+        raise ValueError('Incomplete WSSI polygon inventory.')
+    return {'type':'FeatureCollection', 'features':records}
+
+
 def categorical(layer,now,fetch):
     key,index,day,threshold=layer
     wssi=threshold=='wssi'; ice=threshold=='ice'
@@ -157,7 +189,7 @@ def categorical(layer,now,fetch):
     try:
         fields=WSSI_FIELDS if wssi else PWPF_FIELDS
         params=dict(where='1=1',outFields=fields,returnGeometry='true',outSR='4326',f='geojson',geometryPrecision='4',maxAllowableOffset='0.015')
-        data=doc(query(base,index,**params),fetch)
+        data=wssi_polygons(index,fetch) if wssi else doc(query(base,index,**params),fetch)
         if data.get('type')!='FeatureCollection' or not isinstance(data.get('features'),list) or not data['features']:
             raise ValueError('No edition metadata in the selected NOAA layer.')
         records=data['features'];attrs=[f.get('properties') or {} for f in records]
@@ -184,7 +216,7 @@ def categorical(layer,now,fetch):
             if not wssi and k==0:continue
             if k not in colors: raise ValueError('Unrecognized WPC category.')
             label,color=colors[k];rank=list(colors).index(k)
-            geom,lost=geometry(obj.get('geometry'),display=True);collapsed+=lost;ids.append(a['objectid'])
+            geom,lost=geometry(obj.get('geometry'),display=not wssi);collapsed+=lost;ids.append(a['objectid'])
             fc_id=f"{key}:{out['issued']}:{a['objectid']}"
             features.append({'type':'Feature','id':fc_id,'geometry':geom,'properties':{'id':fc_id,'objectid':a['objectid'],
                 'label':label,'impact':label if wssi else None,'probability_min_pct':None if wssi else {1:10,2:40,3:70}[k],
@@ -192,9 +224,56 @@ def categorical(layer,now,fetch):
         features.sort(key=lambda f:f['properties']['rank'])
         out.update(status='ok' if features else 'none',features=features,expected_objectids=sorted(ids),
             levels=list(dict.fromkeys(f['properties']['label'] for f in features)),collapsed_display_rings=collapsed)
+        if wssi:
+            out['native_geometry']=True
         if not features:out['note']='WPC identifies probabilities below its lowest mapped contour (10%) for this edition.'
-    except (ValueError,KeyError,IndexError,TypeError,OSError) as exc:out['issues']=[str(exc)[:180]]
+    except (ValueError,KeyError,IndexError,TypeError,OSError,AttributeError) as exc:out['issues']=[str(exc)[:180]]
     return out
+
+
+def prepare_wssi_display(board, now):
+    """Group the reviewed polygons by impact only after native Census intersections."""
+    from shapely.geometry import shape, mapping
+
+    for layer in board['weather'].get('winter', {}).get('layers', []):
+        if not layer.pop('native_geometry', False):
+            continue
+        groups = {}
+        for feature in layer['features']:
+            props = feature['properties']
+            group = groups.setdefault(props['impact'], {
+                'type':'Feature', 'id':feature['id'],
+                'properties':{**props, 'source_objectids':[]},
+                'geometry':{'type':'MultiPolygon','coordinates':[]},
+            })
+            geom = shape(feature['geometry']).simplify(0.008, preserve_topology=True)
+            coords = mapping(geom)['coordinates']
+            polygons = [coords] if geom.geom_type == 'Polygon' else coords
+            for polygon in polygons:
+                rings = []
+                for ring in polygon:
+                    rounded = [(round(x, 5), round(y, 5)) for x,y in ring]
+                    rings.append(rounded if len(set(rounded)) >= 3 else ring)
+                group['geometry']['coordinates'].append(rings)
+            group['properties']['source_objectids'].append(props['objectid'])
+        layer['features'] = list(groups.values())
+        print(f"{layer['id']}: {len(layer['expected_objectids'])} native polygons, "
+              f"{len(groups)} impact categories, issued {layer['issued']}", flush=True)
+        if layer['id'] != 'wssi_d1_3' or not groups or moment(layer['fresh_until']) <= now:
+            continue
+        old = board['sources']['winter']
+        if old.get('issued') and moment(old['issued']) > moment(layer['issued']):
+            continue
+        checked = layer['retrieved_at']
+        board['sources']['winter'] = {
+            **{k:layer[k] for k in ('issued','valid_start','valid_end','source_url','source_gis_url','levels')},
+            'status':'ok', 'retrieved_at':checked, 'issues':[],
+            'scope':'Contiguous U.S. · Days 1–3 overall WSSI · Moderate, Major and Extreme footprints',
+            'highest_impact':layer['levels'][-1],
+            'features':[f for f in layer['features'] if f['properties']['rank'] >= 2],
+        }
+        board['health']['winter'] = {'status':'ok','checked_at':checked,'retrieved_at':checked,'retained':False}
+        board['attempts']['winter'] = {'status':'ok','checked_at':checked,'retained':False}
 
 
 def _rdp(points,eps):

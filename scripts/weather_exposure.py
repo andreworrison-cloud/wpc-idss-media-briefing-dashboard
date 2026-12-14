@@ -102,7 +102,7 @@ def winter_issuances(centers, events, zones, checked, now):
 def full_wssi(centers, layer, checked, now, fetch=None):
     """Only use full native geometries for the same validated issuance as the display."""
     expected = {f['properties']['objectid']: f['properties']['impact'] for f in layer['features']}
-    if not expected or set(layer.get('expected_objectids') or []) != set(expected):
+    if not expected or len(expected) != len(layer['features']) or sorted(expected) != layer.get('expected_objectids'):
         raise ValueError('Incomplete WSSI feature inventory')
     until = exp._ends(layer['valid_end'], exp._iso(exp._dt(layer['issued']) + timedelta(hours=6)))
     if not live(layer['issued'], until, now):
@@ -110,7 +110,10 @@ def full_wssi(centers, layer, checked, now, fetch=None):
     url = layer['native_query_url']
     if not url.startswith(exp.WSSI_LAYER + '/query?'):
         raise ValueError('Unexpected WSSI geometry service')
-    fingerprint = hashlib.sha256(json.dumps(layer, ensure_ascii=True, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    # The same verified issuance may be checked many times between WPC updates.
+    inputs = {k:layer[k] for k in ('issued','valid_start','valid_end','features')}
+    inputs['native_geometry'] = bool(layer.get('native_geometry'))
+    fingerprint = hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     folder = os.environ.get('IDSS_WSSI_CACHE_DIR')
     path = Path(folder, 'all-bands-population.json') if folder else None
     if path and path.is_file():
@@ -120,15 +123,19 @@ def full_wssi(centers, layer, checked, now, fetch=None):
                 return dict(cache['record'], as_of=checked)
         except (OSError, ValueError, KeyError):
             pass
-    if fetch:
-        native = fetch(url)
+    if layer.get('native_geometry'):
+        # The paged reader verified every source ID and timestamp before grouping for display.
+        verified = layer['features']
     else:
-        with urlopen(Request(url, headers={'User-Agent':'WPC-IDSS-Dashboard/1.0'}), timeout=25) as response:
-            raw = response.read(64_000_001)
-        if len(raw) > 64_000_000:
-            raise ValueError('Native WSSI file exceeds the download limit')
-        native = json.loads(raw)
-    verified = exp._validate_wssi_native(layer, native, expected.copy())
+        if fetch:
+            native = fetch(url)
+        else:
+            with urlopen(Request(url, headers={'User-Agent':'WPC-IDSS-Dashboard/1.0'}), timeout=25) as response:
+                raw = response.read(64_000_001)
+            if len(raw) > 64_000_000:
+                raise ValueError('Native WSSI file exceeds the download limit')
+            native = json.loads(raw)
+        verified = exp._validate_wssi_native(layer, native, expected.copy())
     c = exp._features(centers, verified, WSSI_LEVELS, 'impact')
     record = exp._record(centers, {
         'id':'wssi-all-d1-3', 'label':'WSSI Days 1–3 · All mapped categories', 'family':'Winter',
@@ -167,6 +174,8 @@ def add_weather_exposure(board, now):
             record = full_wssi(centers, wssi, winter['retrieved_at'], now)
             if record and record['status'] == 'current':
                 groups['winter'] = [record]
+                exposure['coverage']['groups']['winter'] = {
+                    'status':'current', 'as_of':record['as_of'], 'fresh_until':record['fresh_until']}
         except (OSError, ValueError, TypeError, KeyError) as exc:
             print(f'Full WSSI exposure unavailable ({type(exc).__name__}).', flush=True)
     md = weather.get('mpd') or {}

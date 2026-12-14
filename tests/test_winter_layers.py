@@ -17,7 +17,12 @@ def f(k='MINOR',oid=1,threshold=None):
         'dn':threshold,'outlook':w.PROBNAMES[threshold],'issue_time':'2026-11-24 21:56:15','start_time':'2026-11-25 00:00:00','end_time':'2026-11-26 00:00:00'}
     return {'type':'Feature','geometry':TRI,'properties':a}
 def feats(rows,**kwargs):return {'type':'FeatureCollection','features':rows,**kwargs}
-def prefer(rows,choice=('wssi_d1',1,1,'wssi'),now=NOW,**kw):return w.categorical(choice,now,lambda url:b(feats(rows,**kw)))
+def prefer(rows,choice=('wssi_d1',1,1,'wssi'),now=NOW,**kw):
+    def read(url):
+        if 'returnIdsOnly=true' in url:
+            return b({'objectIds':[r['properties']['objectid'] for r in rows]})
+        return b(feats(rows,**kw))
+    return w.categorical(choice,now,read)
 def cap(uid='abc',zone='ILZ047',event='Winter Storm Watch',expiry='2026-11-25T09:00:00Z',geom=None):
     uid='urn:oid:2.49.'+uid
     return {'type':'Feature','id':'https://api.weather.gov/alerts/'+uid,'geometry':geom,'properties':{'id':uid,'status':'Actual',
@@ -48,6 +53,30 @@ def obs(now=NOW,flip=False,body=None):
         return b({'features':[{'attributes':{'idp_validtime':d,'idp_issueddate':d,'idp_filedate':d+(1 if flip and hits[0]>1 else 0),'objectid':1,'name':'test.grib2'}}]})
     return w.snowpack('snow_depth',now,get)
 class WinterChecks(unittest.TestCase):
+ def test_wssi_paging_checks_ids_file_edition_and_native_geometry(self):
+    rows=[f('MINOR',1),f('MINOR',2),f('MAJOR',3)]
+    for row in rows:
+        row['properties'].update(issue_time='22Z 2026/11/24',start_time='18Z 2026/11/24',end_time='18Z 2026/11/25',idp_filedate=1780000000000)
+    ids=[1,2,3]
+    def reader(url):
+        q=parse_qs(urlparse(url).query)
+        if 'returnIdsOnly' in q:return b({'objectIds':ids})
+        self.assertNotIn('maxAllowableOffset',q)
+        if q['resultOffset']==['0']:return b(feats(rows[:2],properties={'exceededTransferLimit':True}))
+        self.assertEqual(q['resultOffset'],['2'])
+        return b(feats(rows[2:]))
+    def result():return w.categorical(('wssi_d1',1,1,'wssi'),NOW,reader)
+    layer=result()
+    self.assertEqual(layer['issued'],'2026-11-24T22:00:00Z')
+    self.assertEqual(layer['expected_objectids'],ids)
+    w.prepare_wssi_display({'weather':{'winter':{'layers':[layer]}}},NOW)
+    self.assertEqual(len(layer['features']),2)
+    self.assertEqual(layer['features'][0]['properties']['source_objectids'],[1,2])
+    ids.append(4)
+    self.assertEqual(result()['status'],'unavailable')
+    ids.pop()
+    rows[-1]['properties']['idp_filedate']+=1
+    self.assertEqual(result()['status'],'unavailable')
  def test_all_wssi_levels_have_correct_official_colors_and_mapped_geometry(self):
     r=prefer([f(c,i+1) for i,c in enumerate(w.IMPACTS)]);self.assertEqual(r['status'],'ok')
     self.assertEqual(r['levels'],['Winter Weather Area','Minor','Moderate','Major','Extreme'])

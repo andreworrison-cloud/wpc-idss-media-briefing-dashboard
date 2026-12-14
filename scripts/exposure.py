@@ -464,6 +464,7 @@ def _wssi_native(w, native):
 
 
 def _validate_wssi_native(w, native, expected):
+    from winter_layers import moment
     if (
         not isinstance(native, dict)
         or native.get("type") != "FeatureCollection"
@@ -482,17 +483,7 @@ def _validate_wssi_native(w, native, expected):
             raise ValueError("WSSI layer feature mismatch")
         if p["component"] != "WSSI_OVERALL" or p["product"] != "WINTER STORM SEVERITY INDEX":
             raise ValueError("Unexpected WSSI component")
-        issued = datetime.strptime(p["issue_time"], "%Y-%m-%d %H%MZ").replace(tzinfo=UTC)
-
-        def valid_time(value):
-            for fmt in ("%HZ %m/%d/%y", "%HZ %m/%d/%Y"):
-                try:
-                    return datetime.strptime(value, fmt).replace(tzinfo=UTC)
-                except ValueError:
-                    continue
-            raise ValueError("Invalid WSSI validity")
-
-        if (issued, valid_time(p["start_time"]), valid_time(p["end_time"])) != tuple(
+        if tuple(moment(p[k]) for k in ("issue_time", "start_time", "end_time")) != tuple(
             _dt(w[k]) for k in ("issued", "valid_start", "valid_end")
         ):
             raise ValueError("WSSI source cycles differ")
