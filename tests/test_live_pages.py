@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from scripts.publish import SOURCES
 from scripts.publish_current import release_manifest
-from scripts.verify_pages import read_current, validate_release
+from scripts.verify_pages import PendingPublication, read_current, validate_release, verify
 
 
 class PublicReleaseTests(unittest.TestCase):
@@ -45,3 +45,20 @@ class PublicReleaseTests(unittest.TestCase):
         del self.board['health']['reports']
         with self.assertRaisesRegex(ValueError, 'source inventory'):
             validate_release(self.home, self.board, self.home, self.revision)
+
+    @patch('builtins.print')
+    @patch('scripts.verify_pages.time.sleep')
+    @patch('scripts.verify_pages.read')
+    def test_wait_for_cache_expiry_only_when_hashes_lag(self, read, sleep, output):
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        read.side_effect = lambda url: (root / ('assets/release.js' if 'release.js?' in url else 'index.html')).read_bytes()
+        previous = PendingPublication('previous publication')
+        with patch('scripts.verify_pages.read_current', side_effect=[previous]*20 + [self.board]):
+            verify('https://example.org/', self.revision, 'hash')
+            self.assertEqual(sum(c.args[0] for c in sleep.call_args_list), 300)
+        for exc, checks in [(previous, 23), (ValueError('broken data'), 8)]:
+            with patch('scripts.verify_pages.read_current', side_effect=exc) as checked:
+                with self.assertRaises(type(exc)):
+                    verify('https://example.org/', self.revision, 'hash')
+                self.assertEqual(checked.call_count, checks)
