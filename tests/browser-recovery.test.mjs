@@ -134,6 +134,22 @@ test('MPD uses matching WPC distribution and avoids a false all-clear or superse
   const uncertain=await recoverDiscussions(result,async url=>url.endsWith('/MPD')?{'@graph':[a,c]}:fail(),now);
   assert.equal(uncertain.status,'partial');assert.equal(uncertain.features.length,0);
 });
+test('browser recovery preserves the published observation limits and flags unverified shared links',()=>{
+  const b=collector();
+  b.sources.reports.events=Array.from({length:1105},(_,i)=>({id:'r-'+i,title:'Snow',wfo:'LSX',state:'MO',
+    city:'Town '+i,lat:38,lon:-90,magnitude:3,unit:'in',valid:min(-50),issued:min(-40),source_url:'https://mesonet.agron.iastate.edu/api/1/nwstext/202611261720-KLSX-NWUS53-LSRLSX'}));
+  b.sources.reports.count=1105;
+  b.weather={observations:{asOf:min(-30),sources:{pns:{status:'ok',asOf:min(-30)}},
+    unlocated:Array.from({length:300},(_,i)=>({id:'p-'+i,sourceType:'PNS',issuedAt:min(-35),observedAt:min(-45)}))}};
+  const result=recoverReports(b,now).weather.observations;
+  assert.equal(result.features.length,1105);
+  assert.equal(result.unlocated.length,300);
+  assert.equal(result.sources.lsr.count,1105);
+  assert.equal(result.sources.lsr.ambiguousEvidenceCount,1105);
+  assert.equal(result.sources.lsr.status,'partial');
+  assert.equal(result.counts.truncated,false);
+  assert.deepEqual(result.leaders.snow,[]);
+});
 test('NWPS network clock and transferred site inventory must corroborate a national zero',async()=>{
   const t=now-60000;
   const stats={features:[{attributes:{status:'no_flooding',site_count:318,file_min:t,file_max:t,last_observation:min(-5)}}]};

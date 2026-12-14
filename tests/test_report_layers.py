@@ -303,7 +303,7 @@ Olcott                       21 in      0100 PM 11/20""")
         self.assertEqual((rows, kind), ([], "other"))
 
     def test_failed_reads_are_not_observed_zero_and_stale_time_not_relabelled(self):
-        with patch.object(m, "fetch", side_effect=OSError("offline")):
+        with patch.object(m, "fetch", side_effect=OSError("offline")), patch.object(m,"sleep"):
             d = m.collect(END, board=None)
         self.assertEqual(d["status"], "unavailable")
         self.assertIsNone(d["counts"]["located"])
@@ -397,8 +397,64 @@ Olcott                       21 in      0100 PM 11/20""")
             self.assertEqual([r["evidenceStatus"] for r in rows],expected)
             if expected[1]=="ambiguous":
                 self.assertIs(rows[1]["eligibleForBrief"],False)
+                self.assertEqual((info["status"],info["ambiguousEvidenceCount"]),("partial",1))
+                self.assertIn("excluded from automatic briefs",info["note"])
             elif expected[1]=="archiveVerified":
                 self.assertIn("fmt=text", rows[1]["url"])
+
+    @patch.object(m,"sleep")
+    def test_shared_archive_recovers_by_minute_range_with_matching_ids(self,pause):
+        raw = []
+        for hour in (17,19):
+            for town in ("Town A","Town B"):
+                raw.append(event("Snow",3,"in",id=town+str(hour),city=town,
+                                 issued=f"2026-11-24T{hour}:00:00Z",
+                                 source_url=m.TEXT+f"20261124{hour}00-KBUF-NWUS51-LSRBUF"))
+        def minute(hour):
+            body = f"NWUS51 KBUF 24{hour}00\nLSRBUF\nPreliminary Local Storm Report\n1200 PM EST Tue Nov 24 2026\n"
+            for town in ("Town A","Town B"):
+                body += f"{'1100 AM':<12}{'Snow':<17}{town:<24}42.90N 78.90W\n11/24/2026  M3 Inch   Erie   NY   Public\n"
+            return archive({f"LSRBUF_20261124{hour}00.txt":body})
+        rows,info=m.lsr_rows(board(raw),END)
+        with patch.object(m,"fetch",side_effect=[m.HTTPError(m.BULK,503,"gateway",{},None),b"truncated",minute(17),minute(19)]) as read:
+            m.check_shared_lsr_links(rows,info)
+        self.assertEqual((info["status"],info["ambiguousEvidenceCount"]),("ok",0))
+        self.assertTrue(all(r["evidenceStatus"]=="bulletinVerified" for r in rows))
+        self.assertEqual(read.call_args_list[0],read.call_args_list[1])
+        self.assertNotEqual(read.call_args_list[2],read.call_args_list[3])
+        pause.assert_called_once_with(2)
+
+    @patch.object(m,"sleep")
+    def test_unavailable_shared_archive_does_not_invalidate_count_or_allow_a_maximum(self,pause):
+        raw=[event("Snow",3,"in",id="a",city="Town A"),event("Snow",5,"in",id="b",city="Town B")]
+        def read(url,*args):
+            if "pil=PNS" in url:return archive({})
+            raise m.HTTPError(url,429,"rate limit",{"Retry-After":"60"},None)
+        with patch.object(m,"fetch",side_effect=read):
+            data=m.collect(END,board(raw))
+        pause.assert_not_called()
+        source=data['sources']['lsr']
+        self.assertEqual((source['status'],source['count'],source['ambiguousEvidenceCount']),('partial',2,2))
+        self.assertEqual((len(data['features']),data['leaders']['snow']),(2,[]))
+
+    def test_exact_previous_match_expires_without_extending_its_verification_time(self):
+        rows,_=m.lsr_rows(board([event("Snow",3,"in",id="a",city="Town A")]),END)
+        row=rows[0]
+        old={**row,"evidenceStatus":"bulletinVerified","evidenceCheckedAt":m.stamp(END)}
+        snapshot={"weather":{"observations":{"features":[old],"unlocated":[],"checkedAt":m.stamp(END+m.timedelta(hours=1))}}}
+        data=json.dumps(snapshot).encode()
+        manifest=json.dumps({"board":m.sha256(data).hexdigest()}).encode()
+        with patch.object(m,"fetch",side_effect=[manifest,data]):
+            prev=m.previous_matches()
+        with patch.object(m,"fetch",side_effect=[manifest,data+b" "]):
+            self.assertEqual(m.previous_matches(),{})
+        new=row.copy()
+        at=END+m.timedelta(minutes=95)
+        self.assertTrue(m.reuse_match(new,prev,"other",at))
+        self.assertEqual(new["evidenceCheckedAt"],m.stamp(END))
+        for change in [dict(value=6),dict(issuedAt=m.stamp(END)),dict(id="b"),dict(revision="correction"),dict(place="Other")]:
+            self.assertFalse(m.reuse_match({**row,**change},prev,"other",at))
+        self.assertFalse(m.reuse_match(row,prev,"other",END+m.timedelta(minutes=121)))
 
     def test_iem_trace_sentinel_stays_distinct_from_zero(self):
         raw = [event("Snow",0.0001,"in",id="trace"),event("Snow",0,"in",id="zero")]
