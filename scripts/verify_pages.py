@@ -14,6 +14,10 @@ from scripts.publish_current import REPO, REF
 CURRENT = f'https://raw.githubusercontent.com/{REPO}/{REF.removeprefix("refs/heads/")}/'
 
 
+class PendingPublication(ValueError):
+    """A public edge still serves the previous revision or mixed document versions."""
+
+
 def validate_release(html, board, expected_html, revision):
     if html != expected_html:
         raise ValueError('The public homepage differs from the briefing viewer')
@@ -40,13 +44,13 @@ def read(url):
 def read_current(query, release_sha):
     manifest = read(CURRENT + 'release.json' + query)
     if hashlib.sha256(manifest).hexdigest() != release_sha:
-        raise ValueError('The public data manifest has not reached this publication yet')
+        raise PendingPublication('The public data manifest has not reached this publication yet')
     hashes = json.loads(manifest)
     documents = {}
     for name in ('board', 'handoff'):
         data = read(CURRENT + name + '.json?v=' + hashes[name])
         if hashlib.sha256(data).hexdigest() != hashes[name]:
-            raise ValueError(f'The public {name} differs from the reviewed data')
+            raise PendingPublication(f'The public {name} differs from the reviewed data')
         documents[name] = json.loads(data)
     if not isinstance(documents['handoff'], dict) or set(documents['handoff']) != {'edition'}:
         raise ValueError('Invalid public shift handoff')
@@ -58,7 +62,11 @@ def verify(page_url, revision, release_sha):
     checkout = Path(__file__).resolve().parents[1]
     expected_html = (checkout / 'index.html').read_bytes()
     reader = (checkout / 'assets/release.js').read_bytes()
-    for attempt in range(8):
+    # The raw content endpoint can cache each branch URL for 300 seconds.
+    # Give an older public copy one cache lifetime plus a short propagation
+    # margin. Other errors retain the previous, shorter retry limit.
+    deadline = time.monotonic() + 345
+    for attempt in range(23):
         query = '?' + urlencode({'revision': revision, 'probe': time.time_ns()})
         try:
             html = read(root + query)
@@ -71,10 +79,12 @@ def verify(page_url, revision, release_sha):
                   f"Board and handoff checksums match. {states}", flush=True)
             return
         except (HTTPError, URLError, OSError, ValueError, KeyError, TypeError) as exc:
-            if attempt == 7:
+            delay = 15 if isinstance(exc, PendingPublication) else 10
+            if (attempt >= (22 if isinstance(exc, PendingPublication) else 7)
+                    or time.monotonic() + delay > deadline):
                 raise
             print(f'Waiting for the Pages release. {exc}', flush=True)
-            time.sleep(10)
+            time.sleep(delay)
 
 
 if __name__ == '__main__':
