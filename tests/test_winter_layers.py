@@ -82,9 +82,23 @@ class WinterChecks(unittest.TestCase):
         layer=w.winter_alerts(NOW,get,w.zone_archive_shapes)
         self.assertEqual(layer['status'],'ok')
         self.assertEqual(layer['features'][0]['properties']['ugc'],'MIZ056')
+        self.assertEqual(layer['features'][0]['properties']['name'],'Selected zone')
         self.assertFalse(layer['events'][0]['missing_geometry_ugc'])
     with patch('exposure._get_catalog',return_value=catalog),patch('exposure.urlopen',return_value=io.BytesIO(raw+b'X')):
         self.assertEqual(w.winter_alerts(NOW,get,w.zone_archive_shapes)['status'],'partial')
+
+ def test_bulletin_can_expire_before_hazard_onset(self):
+    issuance=cap(expiry='2026-11-25T02:30:00Z')
+    fields=alerts([issuance])['features'][0]['properties']
+    for field in ['onset','expires','ends']:
+        self.assertEqual(fields[field],issuance['properties'][field])
+    self.assertEqual(fields['valid_end'],fields['expires'])
+    self.assertLess(fields['expires'],fields['onset'])
+    del issuance['properties']['ends']
+    layer=alerts([issuance])
+    self.assertIsNone(layer['features'][0]['properties']['ends'])
+    self.assertIsNone(layer['events'][0]['ends'])
+    self.assertEqual(layer['events'][0]['valid_end'],fields['expires'])
 
  @patch.object(w.time,'sleep')
  def test_temporary_noaa_gateway_failure_retries_the_same_page(self, pause):

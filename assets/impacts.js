@@ -117,7 +117,8 @@ function exposurePanel(board,onMap,openBrief) {
   const mapped=region||band?null:record.mapped_population;
   let html=`<div class="impact-controls">${formSelect('exposure-product','Hazard footprint',options)}${bands.length?formSelect('exposure-band','Category',[['','All mapped categories',!band],...bands.map(b=>[b.id,b.label,b.id===band?.id])]):''}${formSelect('exposure-state','Geography',[['','All covered states and territories',!region],...geography.slice().sort((a,b)=>stateName(a.code).localeCompare(stateName(b.code))).map(s=>[s.code,stateName(s.code),region===s.code])])}</div>`;
   html+=amount!==null?summary(amount===0?'No populated center matched':countText(amount),amount===0?'0 estimated '+countLabel:countLabel):Number.isFinite(mapped)&&mapped>0?summary('At least '+countText(mapped),'residents in the resolved portions'):note('A complete population estimate is unavailable for this footprint.');
-  if(record.valid_start||record.valid_end)html+=note('Valid '+when(record.valid_start)+' – '+when(record.valid_end));
+  if(['alerts','winter_alerts'].includes(record.group))html+=note('Alert footprint as of '+when(record.as_of||board.impacts.exposure.calculated_at));
+  else if(record.valid_start||record.valid_end)html+=note('Valid '+when(record.valid_start)+' – '+when(record.valid_end));
   if((partial||record.group==='alerts'||amount===0)&&record.coverage)html+=note(record.coverage);
   if(amount===0)html+=note('No populated 2020 Census block-group center matched this selection. Small or sparsely populated areas may still contain residents.');
   if(!region&&geography.length)html+=extendedList('Population by state or territory',table(['State or territory','Estimated residents'],[...geography].sort((a,b)=>b.population-a.population).map(s=>[esc(stateName(s.code)),countText(s.population)])));

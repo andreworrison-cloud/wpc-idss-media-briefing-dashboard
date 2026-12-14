@@ -19,6 +19,19 @@ export function freshImpact(value, now = Date.now(), minutes = 45) {
 export const activeAirEvents = (a, now = Date.now()) => freshImpact(a, now, 30) ? (a.events || []).filter(e => (!e.start_utc || Date.parse(e.start_utc) <= now) && (e.kind === 'ground_stop' || !e.end_utc || Date.parse(e.end_utc) > now)) : [];
 export const currentRivers = (r, now = Date.now()) => freshImpact(r,now,60) ? (r.sites || []).filter(s => recent(s.observedAt,now,60 * r.periodHours)) : [];
 export const currentGroundReports = (r, now = Date.now()) => freshImpact(r,now,60) ? (r.items || []).filter(s => recent(s.observedAt,now,60 * r.periodHours)) : [];
+// A CAP bulletin can expire hours before the forecast event even starts.
+export function hazardPeriod(a,time) {
+  if(a.unit==='VTEC warning')return '';
+  const first=Date.parse(a.onset), last=Date.parse(a.ends);
+  if(Number.isFinite(first)&&Number.isFinite(last))
+    return last>first?`from ${time(a.onset,true)} through ${time(a.ends,true)}`:'';
+  if(Number.isFinite(first))return 'beginning '+time(a.onset,true);
+  return Number.isFinite(last)?'through '+time(a.ends,true):'';
+}
+export function alertTimes(a,time) {
+  const span=hazardPeriod(a,time);
+  return [span&&'Hazard '+span,Number.isFinite(Date.parse(a.expires))&&'Bulletin expires '+time(a.expires,true)].filter(Boolean);
+}
 export function publicWeatherEvidence(weather, scope, now, cite, time) {
   const discussions = [], winter = [];
   if (!weather) return {discussions, winter};
@@ -47,8 +60,9 @@ export function publicWeatherEvidence(weather, scope, now, cite, time) {
           !(Date.parse(e.effective||e.valid_start)<=now && Date.parse(e.valid_end||e.expires)>now) ||
           !inArea(s,e.wfo||e.office)||seen.has(name)) continue;
       seen.add(name);
+      const span=hazardPeriod(e,time);
       winter.push(name+(e.area?' for '+e.area:s.length?' for portions of '+s.join(', '):'')+
-        ' through '+time(e.valid_end||e.expires,true)+'.'+cite(name,e.source_url));
+        (span?' '+span:e.expires?'. NWS bulletin expires '+time(e.expires,true):'')+'.'+cite(name,e.source_url));
       if(winter.length===2)break;
     }
   }
@@ -105,7 +119,8 @@ export function addImpactEvidence(board, scope, now, cite, time) {
       const n=residentCount(r,states,band);
       if(n==null || (n===0&&!scope.exposure_id)) continue;
       const geography=local?' in '+states.join(', '):'';
-      exposureLines.push('An estimated '+countText(n)+' residents'+geography+' live inside the mapped '+r.label+' area'+(band?' in the '+band.label+' category':'')+(r.valid_end?', valid through '+time(r.valid_end,true):'')+'. '+(r.status==='partial'?'Only resolved geography is counted. ':'')+(r.basis&&/zone/i.test(r.basis)?'This count covers the full warning zone. ':'')+(n===0?'No populated Census center matched. ':'')+'Estimate uses 2020 Census block-group population centers.'+cite('2020 Census resident population centers',links.census)+(r.source_url?' '+cite(r.label,r.source_url):''));
+      const timing=['alerts','winter_alerts'].includes(r.group)?', as of '+time(r.as_of||impact.exposure.calculated_at,true):r.valid_end?', valid through '+time(r.valid_end,true):'';
+      exposureLines.push('An estimated '+countText(n)+' residents'+geography+' live inside the mapped '+r.label+' area'+(band?' in the '+band.label+' category':'')+timing+'. '+(r.status==='partial'?'Only resolved geography is counted. ':'')+(r.basis&&/zone/i.test(r.basis)?'This count covers the full warning zone. ':'')+(n===0?'No populated Census center matched. ':'')+'Estimate uses 2020 Census block-group population centers.'+cite('2020 Census resident population centers',links.census)+(r.source_url?' '+cite(r.label,r.source_url):''));
       if(exposureLines.length>=2)break;
     }
   }
