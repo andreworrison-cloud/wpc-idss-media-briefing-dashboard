@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from http.client import HTTPException
 from io import BytesIO
+from time import sleep
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from zipfile import BadZipFile, ZipFile
@@ -1025,7 +1027,15 @@ def pns_rows(end):
     editions = []
     superseded = 0
     try:
-        buf = fetch(url, 18_000_000, "application/zip")
+        try:
+            buf = fetch(url, 18_000_000, "application/zip")
+        except HTTPError as exc:
+            # A temporary gateway error can otherwise drop the entire 48-hour
+            # PNS layer. Retry the identical window once, respecting server limits.
+            if exc.code not in (502, 503, 504) or (exc.headers or {}).get("Retry-After"):
+                raise
+            sleep(2)
+            buf = fetch(url, 18_000_000, "application/zip")
         with ZipFile(BytesIO(buf)) as z:
             entries = z.infolist()
             if len(entries) >= 9999 or sum(f.file_size for f in entries) > 65_000_000:

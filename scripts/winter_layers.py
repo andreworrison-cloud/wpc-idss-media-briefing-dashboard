@@ -6,8 +6,11 @@ import json
 import math
 import re
 import struct
+import time
 import zlib
 from datetime import datetime, timedelta, timezone
+from http.client import IncompleteRead
+from urllib.error import HTTPError
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 
@@ -69,8 +72,24 @@ def moment(s):
 def _get(url):
     if urlparse(url).hostname not in HOSTS:
         raise ValueError('Unexpected source hostname.')
-    with urlopen(Request(url,headers=UA),timeout=24) as response:
-        raw=response.read(16_000_001)
+    # Retry a failed GIS page in place. The complete inventory and issuance
+    # still have to agree before a WSSI layer can be displayed or counted.
+    start = time.monotonic()
+    for delay in (2, 5, None):
+        try:
+            with urlopen(Request(url,headers=UA),timeout=24) as response:
+                raw=response.read(16_000_001)
+            break
+        except (HTTPError, TimeoutError, IncompleteRead, ConnectionError) as error:
+            if isinstance(error, HTTPError):
+                error.close()
+                if error.code not in (502, 503, 504) or (error.headers or {}).get('Retry-After'):
+                    raise
+            if delay is None or not url.startswith(NOAA + '/') or time.monotonic() - start > 30:
+                if isinstance(error, IncompleteRead):
+                    raise OSError('Incomplete NOAA response.') from error
+                raise
+            time.sleep(delay)
     if len(raw)>16_000_000:
         raise ValueError('Resource exceeds the data budget.')
     return raw

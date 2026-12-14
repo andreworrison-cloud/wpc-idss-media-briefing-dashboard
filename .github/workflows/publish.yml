@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           cache: pip
@@ -41,14 +41,14 @@ jobs:
         run: node --test tests/*.test.mjs
       - name: Restore the last verified WSSI polygon file
         id: wssi_cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: ${{ runner.temp }}/idss-wssi/native.json.gz
           key: idss-wssi-lookup-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: idss-wssi-native-v1-
       - name: Restore the last verified all-category Census calculation
         id: all_bands_cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: ${{ runner.temp }}/idss-wssi/all-bands-population.json
           key: idss-all-bands-lookup-${{ github.run_id }}-${{ github.run_attempt }}
@@ -70,13 +70,13 @@ jobs:
           fi
       - name: Save the newly verified WSSI issuance
         if: steps.snapshot.outputs.wssi_key != '' && steps.snapshot.outputs.wssi_key != steps.wssi_cache.outputs.cache-matched-key
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: ${{ runner.temp }}/idss-wssi/native.json.gz
           key: ${{ steps.snapshot.outputs.wssi_key }}
       - name: Save the Census calculation for this WSSI issue
         if: steps.snapshot.outputs.full_wssi_key != '' && format('idss-all-bands-census-v1-{0}', steps.snapshot.outputs.full_wssi_key) != steps.all_bands_cache.outputs.cache-matched-key
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: ${{ runner.temp }}/idss-wssi/all-bands-population.json
           key: idss-all-bands-census-v1-${{ steps.snapshot.outputs.full_wssi_key }}
@@ -91,7 +91,7 @@ jobs:
           REVISION: ${{ steps.snapshot.outputs.revision }}
           RELEASE_SHA: ${{ steps.current.outputs.release_sha }}
         run: python3 -m scripts.verify_pages "https://andreworrison-cloud.github.io/wpc-idss-media-briefing-dashboard/" "$REVISION" "$RELEASE_SHA"
-      - uses: actions/upload-pages-artifact@v4
+      - uses: actions/upload-pages-artifact@v5
         if: github.event_name == 'push' || inputs.run_browser_checks
         with:
           name: ${{ steps.snapshot.outputs.pages_artifact }}
@@ -120,7 +120,7 @@ jobs:
         run: python3 scripts/pages_source.py
       - name: Publish the complete release
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
         with:
           artifact_name: ${{ needs.build.outputs.pages_artifact }}
       - name: Verify the live briefing
@@ -134,7 +134,7 @@ jobs:
         env:
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
         run: python3 scripts/check_browser.py "$PAGE_URL"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always() && (github.event_name == 'push' || inputs.run_browser_checks)
         with:
           name: briefing-browser-check-${{ github.run_attempt }}

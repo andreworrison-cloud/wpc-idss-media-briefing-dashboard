@@ -40,28 +40,40 @@ def candidates(kind, rows, now):
                 yield row
 
 
-def clean(kind):
+def clean(kind, deadline):
     before = inventory(kind)
     targets = list(candidates(kind, before.values(), datetime.now(timezone.utc)))
     print(f'{kind}: {len(before)} entries, {len(targets)} superseded IDSS files.', flush=True)
-    for row in targets:
+    if not targets:
+        return
+    attempted = []
+    for row in sorted(targets, key=lambda item: item['created_at']):
+        if time.monotonic() >= deadline:
+            break
         path = f"repos/{REPO}/actions/{kind}/{int(row['id'])}"
         result = subprocess.run(['gh', 'api', '--method', 'DELETE', path], capture_output=True, timeout=30)
         if result.returncode and b'HTTP 404' not in result.stderr:
             raise RuntimeError(f"Could not remove {kind} ID {row['id']}: {result.stderr.decode()[:200]}")
+        attempted.append(row)
         time.sleep(1)
-    after = inventory(kind)
-    if any(row['id'] in after for row in targets):
+    after = inventory(kind) if attempted else before
+    if any(row['id'] in after for row in attempted):
         raise RuntimeError(f'The {kind} cleanup could not be verified')
-    removed = sum(row['size_in_bytes'] for row in targets)
+    removed = sum(row['size_in_bytes'] for row in attempted)
     remaining = sum(row['size_in_bytes'] for row in after.values())
-    print(f'{kind}: verified removal of {len(targets)} entries ({removed} bytes). '
+    print(f'{kind}: verified removal of {len(attempted)} entries ({removed} bytes). '
           f'{len(after)} entries remain ({remaining} bytes).', flush=True)
+    pending = sum(row['id'] in after for row in targets)
+    if pending:
+        print(f'{kind}: deferred {pending} entries to the next release or normal expiry.', flush=True)
 
 
 if __name__ == '__main__':
     if (os.environ['GITHUB_REPOSITORY'] != REPO or os.environ['GITHUB_REF'] != 'refs/heads/main'
             or os.environ['GITHUB_EVENT_NAME'] != 'push'):
         raise ValueError('Only the IDSS main-branch release may prune its generated files')
-    clean('caches')
-    clean('artifacts')
+    # Push jobs share the publication queue with live updates. Bound deletion work
+    # well below one refresh interval and leave time for the verification reads.
+    start = time.monotonic()
+    clean('caches', start + 75)
+    clean('artifacts', start + 90)
