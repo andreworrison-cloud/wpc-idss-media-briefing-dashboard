@@ -82,11 +82,19 @@ jobs:
         env:
           IDSS_PUBLICATION_TOKEN: ${{ github.token }}
         run: python3 scripts/publish_current.py
+      - name: Verify the public briefing and current data
+        if: github.event_name == 'workflow_dispatch' && !inputs.run_browser_checks
+        env:
+          REVISION: ${{ steps.snapshot.outputs.revision }}
+        run: python3 -m scripts.verify_pages "https://andreworrison-cloud.github.io/wpc-idss-media-briefing-dashboard/" "$REVISION"
       - uses: actions/upload-pages-artifact@v4
+        if: github.event_name == 'push' || inputs.run_browser_checks
         with:
           name: ${{ steps.snapshot.outputs.pages_artifact }}
           path: _site
+          retention-days: 1
   deploy:
+    if: github.event_name == 'push' || inputs.run_browser_checks
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 12
