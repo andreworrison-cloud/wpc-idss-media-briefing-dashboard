@@ -91,7 +91,7 @@ jobs:
           REVISION: ${{ steps.snapshot.outputs.revision }}
           RELEASE_SHA: ${{ steps.current.outputs.release_sha }}
         run: python3 -m scripts.verify_pages "https://andreworrison-cloud.github.io/wpc-idss-media-briefing-dashboard/" "$REVISION" "$RELEASE_SHA"
-      - uses: actions/upload-pages-artifact@v4
+      - uses: actions/upload-pages-artifact@v5
         if: github.event_name == 'push' || inputs.run_browser_checks
         with:
           name: ${{ steps.snapshot.outputs.pages_artifact }}
@@ -120,7 +120,7 @@ jobs:
         run: python3 scripts/pages_source.py
       - name: Publish the complete release
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
         with:
           artifact_name: ${{ needs.build.outputs.pages_artifact }}
       - name: Verify the live briefing
@@ -134,7 +134,7 @@ jobs:
         env:
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
         run: python3 scripts/check_browser.py "$PAGE_URL"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always() && (github.event_name == 'push' || inputs.run_browser_checks)
         with:
           name: briefing-browser-check-${{ github.run_attempt }}
