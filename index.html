@@ -15,8 +15,9 @@
   <link rel="stylesheet" href="./assets/focus-desk.css">
   <link rel="stylesheet" href="./assets/overview.css?v=20261127-air">
   <link rel="stylesheet" href="./assets/point-browser.css?v=20261209">
+  <link rel="stylesheet" href="./assets/regional-briefing.css?v=20261221">
   <script defer src="./assets/leaflet/leaflet.js"></script>
-  <script type="module" src="./assets/briefing.js?v=20261214-times"></script>
+  <script type="module" src="./assets/briefing.js?v=20261221-regional"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to data</a>
@@ -49,23 +50,17 @@
 <header class="mast"><div class="mast-inner">
   <h1 class="brand"><a href="#board"><svg aria-hidden="true"><use href="#i-mark"/></svg><span class="brand-wordmark"><b>WPC</b><span>IDSS and Media Briefing Dashboard</span></span></a></h1>
   <nav aria-label="Dashboard"><a href="#board" data-nav="board">Overview</a><a href="#observations" data-nav="observations">Observations</a><a href="#impacts" data-nav="impacts">Impacts</a><a href="#products" data-nav="products">Products</a><a href="#brief" data-nav="brief">Media brief</a><a href="#sources" data-nav="sources">Sources</a></nav>
-  <div class="header-tools"><span id="clock" class="utc-clock" aria-label="Current UTC time">UTC</span><button id="theme-toggle" type="button" aria-label="Switch to light mode"><svg aria-hidden="true"><use href="#i-sun"/></svg><span>Light mode</span></button></div>
+  <div class="header-tools"><button id="presentation-toggle" type="button" aria-pressed="false"><svg aria-hidden="true"><use href="#i-brief"/></svg><span>Present</span></button><button id="presentation-print" type="button" hidden>Print / PDF</button><span id="clock" class="utc-clock" aria-label="Current UTC time">UTC</span><button id="theme-toggle" type="button" aria-label="Switch to light mode"><svg aria-hidden="true"><use href="#i-sun"/></svg><span>Light mode</span></button></div>
 </div></header>
 <main id="main" tabindex="-1">
 <div id="board-view" data-view="board">
   <section id="impact-strip" aria-busy="true" aria-label="Current hazard and infrastructure impact indicators"></section>
+  <section class="outlook-deck ero-deck" aria-labelledby="outlook-deck-title">
+    <div class="deck-heading"><div><h2 id="outlook-deck-title">Excessive Rainfall Outlook</h2><p class="deck-subtitle">Five-day evolution · Official WPC risk categories · Select a day to brief</p></div><a href="https://www.wpc.ncep.noaa.gov/qpf/excess_rain.shtml" target="_blank" rel="noopener">WPC source ↗</a></div>
+    <div class="outlook-grid" id="forecast-previews"></div>
+  </section>
   <div class="map-spread" id="weather-spread">
     <div class="weather-column">
-    <section class="focus-intro" aria-labelledby="focus-headline">
-      <div class="focus-toolbar"><label for="focus-product">Briefing focus</label><select id="focus-product" disabled><option>Loading hazards…</option></select></div>
-      <h2 id="focus-headline">Loading the weather briefing…</h2>
-      <p id="focus-area" hidden></p>
-      <p id="focus-glance"></p>
-      <p id="focus-validity" hidden></p>
-      <div class="focus-attribution"><span id="focus-source"></span><time id="focus-asof"></time></div>
-      <div class="focus-actions"><button type="button" id="focus-fit" disabled>Zoom to hazard</button><button type="button" id="focus-copy" disabled>Copy briefing line</button></div>
-      <p id="focus-feedback" role="status"></p>
-    </section>
     <section class="atlas-column" id="map-stage" aria-labelledby="map-heading">
       <div class="map-toolbar"><div class="map-title"><svg aria-hidden="true"><use href="#i-map"/></svg><h2 id="map-heading">U.S. hazard map</h2></div>
         <label class="region-field"><span>Region</span><select id="region"><option value="CONUS">Contiguous U.S.</option><option value="WEST">West</option><option value="CENTRAL">Central</option><option value="EAST">East</option><option value="AK">Alaska</option><option value="HI">Hawaiʻi</option><option value="PR">Puerto Rico</option></select></label></div>
@@ -127,32 +122,36 @@
       <div id="map-notice" class="map-notice" role="status"></div>
       <div id="map-detail" class="map-detail" hidden></div>
     </section>
-  <section class="outlook-deck" aria-labelledby="outlook-deck-title">
-    <div class="deck-heading"><h2 id="outlook-deck-title">WPC forecast maps</h2><span>Select a map to enlarge it</span></div>
-    <div class="outlook-grid" id="forecast-previews"></div>
-  </section>
-    <section class="ground-desk monitor-card" aria-labelledby="ground-desk-heading">
-      <header class="monitor-head"><div><svg aria-hidden="true"><use href="#i-ground"/></svg><h2 id="ground-desk-heading">Reported ground impacts</h2></div><button type="button" data-map-product="ground">Impact map</button></header>
-      <div id="overview-ground" class="monitor-body"><p class="monitor-empty">Loading NWS impact reports…</p></div>
-    </section>
-    <section class="focus-observed" aria-labelledby="focus-evidence-title">
-      <div class="focus-report-heading"><h3 id="focus-evidence-title">Measured weather</h3><span id="focus-window">Past 48 hours</span></div>
-      <div class="focus-scopes" role="group" aria-label="Geographic scope of measured reports">
-        <button type="button" data-focus-scope="local" aria-pressed="true">In hazard area</button>
-        <button type="button" data-focus-scope="national" aria-pressed="false">Nationwide</button>
-      </div>
-      <p id="focus-report-note" class="focus-report-note"></p>
-      <div id="focus-reports"><p>Loading observations…</p></div>
-      <div id="overview-report-time" class="report-pulse" aria-label="Nationwide reports by observation time"></div>
-
-    </section>
     </div>
-    <aside class="impact-rail" aria-label="Current power, aviation and river impacts">
+    <aside class="impact-rail" aria-label="Current priority hazard and public impacts">
+    <section class="focus-intro" aria-labelledby="focus-headline">
+      <div class="focus-toolbar"><label for="focus-product">Briefing focus</label><select id="focus-product" disabled><option>Loading hazards…</option></select></div>
+      <h2 id="focus-headline">Loading the weather briefing…</h2>
+      <p id="focus-area" hidden></p>
+      <p id="focus-glance"></p>
+      <p id="focus-validity" hidden></p>
+      <div class="focus-attribution"><span id="focus-source"></span><time id="focus-asof"></time></div>
+      <div class="focus-actions"><button type="button" id="focus-fit" disabled>Zoom to hazard</button><button type="button" id="focus-copy" disabled>Copy briefing line</button></div>
+      <p id="focus-feedback" role="status"></p>
+    </section>
+
       <section class="monitor-card outage-monitor" aria-labelledby="outage-heading">
         <header class="monitor-head"><div><svg aria-hidden="true"><use href="#i-power"/></svg><h2 id="outage-heading">Power outages</h2></div><button type="button" data-map-product="power" id="overview-county-map">County map</button></header>
         <div id="overview-power" class="monitor-body"><p class="monitor-empty">Loading utility reports…</p></div>
       </section>
-      <section class="monitor-card air-monitor" aria-labelledby="air-heading">
+    </aside>
+  </div>
+  <section class="monitor-card regional-assessment" aria-labelledby="regional-title">
+    <div class="deck-heading"><div><h2 id="regional-title">Regional impact assessment</h2><p class="deck-subtitle">FEMA regions · Forecast hazards, active alerts and observed impacts</p></div><label class="matrix-day-label">Rainfall outlook <select id="matrix-day"><option value="1">Day 1</option><option value="2">Day 2</option><option value="3">Day 3</option><option value="4">Day 4</option><option value="5">Day 5</option></select></label></div>
+    <div id="regional-matrix" aria-live="off"><p class="monitor-empty">Loading regional evidence…</p></div>
+    <p id="regional-detail" role="status" class="matrix-detail">Select a cell to view the corresponding map, or a region name to prepare a regional briefing.</p>
+    <details class="matrix-method"><summary>Coverage and interpretation</summary><p>ERO and WSSI cells summarize the highest category with matched Census residents, not the maximum polygon risk anywhere in a region. The ERO population counts all exclusive risk bands once within each region and day. Forecast coverage is CONUS; WSSI covers moderate or greater impacts, Days 1–3. Active NWS alert counts are bulletins, not incidents. Zero means no records reported by the applicable source, not zero impacts. Outages are electric customer accounts, all causes, across reporting utilities. Outage colors represent counts (1–9,999; 10,000–99,999; 100,000+), not assigned severity. FAA counts are airports with active notices, not delayed flights. River gauges and ground reports are preliminary. A dash means missing or outside source coverage; partial counts are marked. These are independent indicators, not FEMA declarations or resource-allocation recommendations.</p><a href="https://www.fema.gov/about/organization/regions" target="_blank" rel="noopener">FEMA regional organization ↗</a></details>
+  </section>
+  <section class="outlook-deck secondary-deck" aria-labelledby="secondary-title"><div class="deck-heading"><div><h2 id="secondary-title">Winter weather & near-term discussions</h2><p class="deck-subtitle">Select a forecast map; snow and ice probabilities are available from the Winter product selector.</p></div></div><div class="outlook-grid" id="secondary-forecasts"></div><div id="official-forecast-links" class="source-products"><a href="https://www.wpc.ncep.noaa.gov/qpf/qpftxt.html" target="_blank" rel="noopener">WPC precipitation forecasts ↗</a><a href="https://www.wpc.ncep.noaa.gov/pwpf/" target="_blank" rel="noopener">WPC snow & ice probabilities ↗</a><a href="https://www.spc.noaa.gov/products/outlook/" target="_blank" rel="noopener">SPC convective outlooks ↗</a><a href="https://water.noaa.gov/" target="_blank" rel="noopener">NWPS river forecasts ↗</a></div></section>
+  <section class="outlook-deck" aria-labelledby="official-graphics-title"><div class="deck-heading"><div><h2 id="official-graphics-title">Additional official forecast graphics</h2><p class="deck-subtitle">Direct WPC and SPC graphics. Check the time printed on each product; these are not inputs to the regional calculations.</p></div></div><div class="official-graphics-grid"><article class="message-card"><a href="https://www.wpc.ncep.noaa.gov/qpf/94qwbg.gif" target="_blank" rel="noopener"><img src="https://www.wpc.ncep.noaa.gov/qpf/94qwbg.gif" loading="lazy" alt="WPC · Day 1 precipitation" data-official-graphic><strong>WPC · Day 1 precipitation</strong><small>Open official graphic ↗</small></a></article><article class="message-card"><a href="https://www.wpc.ncep.noaa.gov/qpf/98qwbg.gif" target="_blank" rel="noopener"><img src="https://www.wpc.ncep.noaa.gov/qpf/98qwbg.gif" loading="lazy" alt="WPC · Day 2 precipitation" data-official-graphic><strong>WPC · Day 2 precipitation</strong><small>Open official graphic ↗</small></a></article><article class="message-card"><a href="https://www.spc.noaa.gov/products/outlook/day1otlk.gif" target="_blank" rel="noopener"><img src="https://www.spc.noaa.gov/products/outlook/day1otlk.gif" loading="lazy" alt="SPC · Day 1 convective outlook" data-official-graphic><strong>SPC · Day 1 convective outlook</strong><small>Open official graphic ↗</small></a></article><article class="message-card"><a href="https://www.spc.noaa.gov/products/outlook/day2otlk.gif" target="_blank" rel="noopener"><img src="https://www.spc.noaa.gov/products/outlook/day2otlk.gif" loading="lazy" alt="SPC · Day 2 convective outlook" data-official-graphic><strong>SPC · Day 2 convective outlook</strong><small>Open official graphic ↗</small></a></article></div></section>
+
+  <section class="monitor-card messages-deck" aria-labelledby="featured-message-title"><div class="deck-heading"><h2 id="featured-message-title">Official WPC Key Messages</h2><a href="#products">All issued products ↗</a></div><div id="featured-messages" class="message-gallery"><p class="monitor-empty">Loading official messages…</p></div></section>
+  <div class="impact-detail-grid">      <section class="monitor-card air-monitor" aria-labelledby="air-heading">
         <header class="monitor-head"><div><svg aria-hidden="true"><use href="#i-plane"/></svg><h2 id="air-heading">Airport disruptions</h2></div><button type="button" data-map-product="aviation">FAA notices map</button></header>
         <div id="overview-flight-map">
           <figure id="flightaware-visual" class="flightaware-visual" aria-labelledby="flightaware-title">
@@ -179,8 +178,23 @@
         <header class="monitor-head"><div><svg aria-hidden="true"><use href="#i-ground"/></svg><h2 id="rivers-heading">River flooding</h2></div><button type="button" data-map-product="ground">Gauge map</button></header>
         <div id="overview-rivers" class="monitor-body"><p class="monitor-empty">Loading river stages…</p></div>
       </section>
-    </aside>
-  </div>
+  <section class="ground-desk monitor-card" aria-labelledby="ground-desk-heading">
+      <header class="monitor-head"><div><svg aria-hidden="true"><use href="#i-ground"/></svg><h2 id="ground-desk-heading">Reported ground impacts</h2></div><button type="button" data-map-product="ground">Impact map</button></header>
+      <div id="overview-ground" class="monitor-body"><p class="monitor-empty">Loading NWS impact reports…</p></div>
+    </section>
+    <section class="focus-observed" aria-labelledby="focus-evidence-title">
+      <div class="focus-report-heading"><h3 id="focus-evidence-title">Measured weather</h3><span id="focus-window">Past 48 hours</span></div>
+      <div class="focus-scopes" role="group" aria-label="Geographic scope of measured reports">
+        <button type="button" data-focus-scope="local" aria-pressed="true">In hazard area</button>
+        <button type="button" data-focus-scope="national" aria-pressed="false">Nationwide</button>
+      </div>
+      <p id="focus-report-note" class="focus-report-note"></p>
+      <div id="focus-reports"><p>Loading observations…</p></div>
+      <div id="overview-report-time" class="report-pulse" aria-label="Nationwide reports by observation time"></div>
+
+    </section>
+</div>
+  <section class="monitor-card extremes-deck" aria-labelledby="extremes-title"><div class="deck-heading"><div><h2 id="extremes-title">Highest reported measurements</h2><p class="deck-subtitle">Preliminary NWS bulletins · Select an observation to locate it</p></div><label>Lookback <select id="overview-report-hours"><option value="6">6 h</option><option value="12">12 h</option><option value="24">24 h</option><option value="48" selected>48 h</option></select></label></div><div id="overview-extremes"></div><a class="all-report-link" href="#observations">Browse and filter all storm reports ↗</a></section>
   <div class="collection-line"><span id="sync-status" role="status">Loading collection</span><button type="button" id="refresh"><svg aria-hidden="true"><use href="#i-refresh"/></svg>Refresh data</button></div>
 </div>
   <section class="paper standalone" hidden data-view="impacts" id="impacts-view" aria-labelledby="impact-heading">
@@ -237,3 +251,4 @@
 <footer><span>Experimental WPC decision-support dashboard</span><span>All times UTC · Preliminary observations are subject to correction</span></footer>
 <noscript>This briefing dashboard requires JavaScript. Official forecasts are available at weather.gov and wpc.ncep.noaa.gov.</noscript>
 </body></html>
+

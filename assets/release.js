@@ -1,5 +1,5 @@
 // Pages hosts the viewer. Each ten-minute publication replaces the two reviewed documents together.
-import {collectorOnly,missingLiveImpacts,refreshSnapshot} from './browser-recovery.js';
+import {collectorOnly,missingLiveImpacts,refreshSnapshot} from './browser-recovery.js?v=20261221';
 const current='https://raw.githubusercontent.com/andreworrison-cloud/wpc-idss-media-briefing-dashboard/idss-public-current/';
 const valid=(name,v)=>name==='board'?v?.schema===1&&v.sources&&v.health&&v.impacts&&v.weather?.radar&&
   v.weather.mpd&&v.weather.winter&&v.weather.observations&&Number.isFinite(Date.parse(v.revision)):v&&Object.hasOwn(v,'edition');
@@ -74,3 +74,4 @@ export async function recoverRelease(snapshot, options={}) {
     .catch(()=>session.board);
   return session.task;
 }
+

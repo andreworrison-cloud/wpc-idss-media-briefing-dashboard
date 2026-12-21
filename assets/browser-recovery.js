@@ -207,19 +207,18 @@ export function missingLiveImpacts(board,now) {
   const powerOk=supported(power?.status)&&recent(power.as_of,now,35)&&Number.isFinite(power.customers_out);
   const airOk=supported(aviation?.status)&&recent(aviation.as_of,now,30)&&Array.isArray(aviation.events);
   const riverOk=['ok','current'].includes(ground?.rivers?.status)&&recent(ground.rivers.asOf,now,60);
-  return {impact:!powerOk||!airOk,rivers:!riverOk};
+  const mpd=board.weather?.mpd;const discussionsOk=supported(mpd?.status)&&mpd.status!=='partial'&&Date.parse(mpd.fresh_until)>now;
+  return {impact:!powerOk||!airOk,rivers:!riverOk,discussions:!discussionsOk};
 }
 export async function refreshSnapshot(snapshot,{now=Date.now(),fetcher=fetch,onUpdate,populationWorker=geography,onlyMissing=false}={}) {
   const read=(url,limit)=>readPublicJSON(url,limit,fetcher), key='?t='+Math.floor(now/(5*minute));
   let board=snapshot;
   const emit=(next)=>{if(next&&next!==board){board=next;onUpdate?.(board);}};
-  const targets=onlyMissing?missingLiveImpacts(snapshot,now):{impact:true,rivers:true};
+  const targets=onlyMissing?missingLiveImpacts(snapshot,now):{impact:true,rivers:true,discussions:true};
   const impact=targets.impact?safe(read(origin+'/api/impact-now'+key,5000000)).then(value=>emit(mergeImpactNow(board,value,now))):null;
   const river=targets.rivers?safe(recoverRivers(snapshot.impacts?.ground?.rivers,read,now)).then(value=>emit(updateGround(board,value,now))):null;
-  if(onlyMissing){await Promise.all([impact,river]);return board;}
-  const core=(snapshot.recovery?.publicationUnavailable&&recent(snapshot.revision,now,5)?Promise.resolve(snapshot):currentCollector(fetcher,now)).then(value=>emit(mergedCore(board,value,now)));
   let mpd;
-  const discussion=safe(recoverDiscussions(snapshot.weather?.mpd,read,now)).then(value=>{
+  const discussion=targets.discussions?safe(recoverDiscussions(snapshot.weather?.mpd,read,now)).then(value=>{
     if(value&&value!==snapshot.weather?.mpd){
       mpd=value;
       const previous=board.weather?.mpd,exposure=board.impacts?.exposure;
@@ -232,7 +231,9 @@ export async function refreshSnapshot(snapshot,{now=Date.now(),fetcher=fetch,onU
       const impacts=exposure?{...board.impacts,exposure:{...exposure,groups:{...exposure.groups,mpd:valid}}}:board.impacts;
       emit({...board,weather:{...board.weather,mpd},impacts});
     }
-  });
+  }):null;
+  if(onlyMissing){await Promise.all([impact,river,discussion]);return board;}
+  const core=(snapshot.recovery?.publicationUnavailable&&recent(snapshot.revision,now,5)?Promise.resolve(snapshot):currentCollector(fetcher,now)).then(value=>emit(mergedCore(board,value,now)));
   await core;
   let winter;
   if(goodAlerts(board,now)) {
@@ -262,3 +263,4 @@ export async function refreshSnapshot(snapshot,{now=Date.now(),fetcher=fetch,onU
   return board;
 }
 function goodAlerts(board,now) {return supported(moduleState(board,'alerts',now))&&!board.health?.alerts?.retained;}
+

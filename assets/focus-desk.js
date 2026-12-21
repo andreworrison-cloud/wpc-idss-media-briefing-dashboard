@@ -1,4 +1,4 @@
-import {briefingFocus} from './briefing-focus.js';
+import {briefingFocus} from './briefing-focus.js?v=20261221';
 import {loadReference} from './geographic-base.js';
 import {safeURL} from './logic.js';
 import {WSSI_COLORS} from './hazard-palette.js';
@@ -86,7 +86,7 @@ export function mountFocusDesk({onChange, onScopeChange, onLocate, onFit}) {
   const picker = byId('focus-product');
   const scopes = [...document.querySelectorAll('[data-focus-scope]')];
   const stateNames = new Map();
-  let snapshot, model, requestedId = '', preferredScope = null, shown = [];
+  let snapshot, model, requestedId = '', forecastDay=null, preferredScope = null, shown = [];
   const nameFor = code => stateNames.get(code) || code;
 
   function renderPopulation(choice) {
@@ -124,7 +124,7 @@ export function mountFocusDesk({onChange, onScopeChange, onLocate, onFit}) {
   function renderReports() {
     const e = model?.evidence;
     const choice = model?.selected;
-    const mode = preferredScope || (choice && e?.local?.length ? 'local' : 'national');
+    const mode = preferredScope || (choice ? 'local' : 'national');
     const local = mode === 'local';
     for (const btn of scopes) {
       btn.disabled = btn.dataset.focusScope === 'local' && !choice;
@@ -144,8 +144,8 @@ export function mountFocusDesk({onChange, onScopeChange, onLocate, onFit}) {
     note.textContent = message;
     shown = (local ? e?.local : e?.national) || [];
     const glance = byId('focus-glance');
-    const top = shown[0];
-    glance.textContent = top ? [(local ? 'In area' : 'Nationwide')+' · past 48 h', top.label || top.phenomenon, reportAmount(top), siteLabel(top)].join(' · ') : '';
+    const top = local?shown[0]:null;
+    glance.textContent = top ? [(local ? 'In area' : 'Nationwide')+' · past 48 h', top.label || top.phenomenon, reportAmount(top), siteLabel(top)].join(' · ') : choice?'No qualifying local measurement shown.':'';
     const mount = byId('focus-reports');
     mount.replaceChildren();
     for (const [index, row] of shown.slice(0,3).entries()) {
@@ -199,7 +199,7 @@ export function mountFocusDesk({onChange, onScopeChange, onLocate, onFit}) {
   function update(data) {
     snapshot = data;
     const old = model?.selected?.id;
-    model = briefingFocus(data, requestedId);
+    model = briefingFocus(data, requestedId, Date.now(), forecastDay);
     if (requestedId && !model.choices.some(c=>c.id===requestedId)) requestedId='';
     if (old !== model.selected?.id) resetActions();
     const opts = model.choices.map(c=>new Option(c.label,c.id));
@@ -215,6 +215,7 @@ export function mountFocusDesk({onChange, onScopeChange, onLocate, onFit}) {
   }
   picker.addEventListener('change', () => {
     requestedId=picker.value;
+    forecastDay=String(requestedId).startsWith('ero-display-')?Number(requestedId.slice(12)):null;
     update(snapshot);
     onChange();
   });
@@ -271,12 +272,13 @@ export function mountFocusDesk({onChange, onScopeChange, onLocate, onFit}) {
 
   return {
     update,
+    selectDay(day) {if(model?.selected?.kind==='ero'&&model.selected.day===day&&forecastDay===day)return;forecastDay=day;requestedId='';resetActions();update(snapshot);},
     getSelection() { return model?.selected || null; },
     mapContext() {
       const c=model?.selected;
       if (!c?.features?.length) return null;
       return {id:c.id,label:c.label,color:c.color,features:c.features,reports:shown.slice(0,3),
-        reportScope:preferredScope || (model.evidence?.local?.length?'local':'national'),
+        reportScope:preferredScope || 'local',
         source_url:c.sourceUrl,valid_start:c.validStart,valid_end:c.validEnd,fresh_until:c.freshUntil};
     },
     syncMapKey(product) {
@@ -289,3 +291,4 @@ export function mountFocusDesk({onChange, onScopeChange, onLocate, onFit}) {
     }
   };
 }
+

@@ -69,12 +69,18 @@ test('one on-open recovery is shared across short polling cycles and can start w
   assert.equal(result.weather.observations.sources.lsr.count,0);assert.equal(count,2);
 });
 test('a recent publication with a missing power feed repairs only the affected upstream service',async()=>{
-  const saved=snapshot(-2);saved.impacts.aviation={status:'ok',as_of:min(-3),events:[]};saved.impacts.ground={rivers:{status:'ok',asOf:min(-3)}};
+  const saved=snapshot(-2);saved.weather.mpd={status:'current',fresh_until:min(8),count:0,explicit_no_mpd:true,features:[]};saved.impacts.aviation={status:'ok',as_of:min(-3),events:[]};saved.impacts.ground={rivers:{status:'ok',asOf:min(-3)}};
   const paths=[];
   const recovered=await recoverRelease(saved,{now,fetcher:async url=>{paths.push(url);
     return Response.json({schema:1,checked_at:min(-1),power:{status:'current',as_of:min(-3),customers_out:250}});}});
   assert.equal(recovered.impacts.power.customers_out,250);assert.equal(recovered.revision,saved.revision);
   assert.equal(paths.length,1);assert.match(paths[0],/impact-now/);
+});
+test('a recent publication with stale MPDs checks the discussion inventory without claiming no hazard',async()=>{
+  const saved=snapshot(-2);saved.impacts.power={status:'current',as_of:min(-2),customers_out:20};
+  saved.impacts.aviation={status:'ok',as_of:min(-2),events:[]};saved.impacts.ground={rivers:{status:'ok',asOf:min(-2)}};
+  const paths=[];const updated=await recoverRelease(saved,{now,fetcher:async url=>{paths.push(url);return Response.json({'@graph':[]});}});
+  assert.equal(paths.length,1);assert.match(paths[0],/MPD/);assert.equal(updated.weather.mpd.status,'partial');assert.equal(updated.weather.mpd.count,null);
 });
 test('a cold collector waits for the status-backed revision before using a second board response',async()=>{
   const latest=collector(),saved=snapshot(-180),calls=[];
@@ -203,3 +209,4 @@ test('a verified conflicting measurement stays in the report list and cannot bec
   assert.match(draft.sections[0].lines.join(' '),/French Village.*14 inches/);
   assert.doesNotMatch(draft.sections[0].lines.join(' '),/Cuba|53 inches/);
 });
+

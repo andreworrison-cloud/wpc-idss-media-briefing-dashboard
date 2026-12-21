@@ -2,7 +2,7 @@ import {ASSET_ROOT,MAP_REGIONS,geometryNear,mountBase,BASEMAP_CHOICES} from './g
 import {utc,detailNode,decorate,observationsOnMap,pointCounts,reportPoint,POINT_COLORS,POINT_LABELS} from './map-points.js?v=20261209';
 import {mountPointBrowser} from './point-browser.js?v=20261209';
 import {collectionState,reportWindowEnd,sourceCountsLabel} from './observed-graphics.js?v=20261209';
-import {activeDay,activeWinter,activeOutlook,currentAlerts,currentReports,moduleState,refs} from './logic.js';
+import {activeDay,activeWinter,activeOutlook,currentAlerts,currentReports,moduleState,refs,classifyFamily} from './logic.js';
 import {activeAirEvents,currentRivers,currentGroundReports,exposureRecords,gaugeColors,impactNames,links,alertTimes} from './impact-logic.js?v=20261214-times';
 import {ERO_COLORS,ERO_OUTLINES,WSSI_COLORS,EXTENDED_COLORS,alertStyle,inkFor} from './hazard-palette.js';
 import {resolveAlertZones} from './alert-zones.js';
@@ -212,7 +212,7 @@ export function mountCommandMap(container,options={}) {
     });
   }
   function generalWarnings(board,w,now,items,notes){
-    const warnings=currentAlerts(board,now).filter(a=>alertStyle(a).visible);
+    const warnings=currentAlerts(board,now).filter(a=>alertStyle(a).visible&&(state.product!=='alerts'||!state.alertFamily||state.alertFamily==='all'||classifyFamily(a)===state.alertFamily));
     const rawWinter=w?.layers?.find(l=>l.id==='winter_alerts');
     const winterZones=fresh(rawWinter,now)&&validUntil(rawWinter.valid_end,now)?rawWinter:null;
     const filled=state.product==='alerts'||state.product==='warnings';
@@ -447,6 +447,15 @@ export function mountCommandMap(container,options={}) {
     container.dataset.briefingFocus='true';
     container.dataset.briefingFeatures=String(briefingCache.count);
     items.push(...briefingCache.items);
+  }
+  function fitFootprint(features){
+    const polygons=(features||[]).filter(f=>['Polygon','MultiPolygon'].includes(f.geometry?.type));
+    if(!polygons.length)return false;
+    const bounds=L.latLngBounds([]);
+    const first=polygons[0].geometry,firstRing=first.type==='Polygon'?first.coordinates[0]:first.coordinates[0]?.[0];
+    const center=firstRing?.[0]?.[0]||map.getCenter().lng;
+    for(const f of polygons){const g=geometryNear(f.geometry,center);const b=L.geoJSON(g).getBounds();if(b.isValid())bounds.extend(b);}
+    if(!bounds.isValid())return false;map.fitBounds(bounds,{maxZoom:8.5,padding:[26,24],animate:false});return true;
   }
   function fitBriefing(){
     const b=briefingCache?.bounds;
@@ -699,8 +708,9 @@ export function mountCommandMap(container,options={}) {
     }
   }
   const resize=typeof ResizeObserver!=='undefined'?new ResizeObserver(resizeMap):null;resize?.observe(container);
-  return {map,update,region,focus,fitBriefing,setBasemap:base.setStyle,focusOutage,zoomBy:n=>map.setZoom(map.getZoom()+Number(n||0)),invalidateSize:resizeMap,
+  return {map,update,region,focus,fitBriefing,fitFootprint,setBasemap:base.setStyle,focusOutage,zoomBy:n=>map.setZoom(map.getZoom()+Number(n||0)),invalidateSize:resizeMap,
     get legend(){return lastLegend;},get radar(){return radarInfo;},get impactOverlay(){return powerLayer;},
     destroy(){dead=true;selectionEpoch++;clearTimeout(pointTimer);browser?.close();resize?.disconnect();map.off('moveend zoomend',viewChanged);powerLayer?.destroy();base.destroy();map.remove();}
   };
 }
+

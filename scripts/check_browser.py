@@ -113,10 +113,10 @@ def check(url):
         wait("document.querySelector('#focus-headline') && !document.querySelector('#focus-headline').textContent.startsWith('Loading')", 'Opening briefing resolves')
         def on_screen(selector):
             return js(f"const r=document.querySelector({json.dumps(selector)}).getBoundingClientRect(); return r.width>0 && r.top>=0 && r.top+30<innerHeight")
-        assert all(on_screen(s) for s in ['#atlas','#focus-headline','#outage-heading','#air-heading','.quick-products','#forecast-previews']), 'Map, current impacts and map product controls share the first screen'
+        assert all(on_screen(s) for s in ['#atlas','#focus-headline','#outage-heading','.quick-products','#forecast-previews']), 'Map, current impacts and map product controls share the first screen'
         if js("return !!document.querySelector('#focus-glance').textContent"):
             assert on_screen('#focus-glance'), 'Selected measurement on the opening desktop'
-        wait("document.querySelectorAll('.forecast-preview canvas[data-drawn=true]').length===3", 'Three plotted WPC forecast maps')
+        wait("document.querySelectorAll('.forecast-preview canvas[data-drawn=true]').length===9", 'Five EROs, three WSSI days and MPD plotted')
         assert js("return document.querySelectorAll('#overview-power [data-code]').length===56 && document.querySelectorAll('.quick-products [data-product]').length===7")
         assert js("return document.querySelectorAll('#overview-ground .ground-figures>div').length===4 || document.querySelector('#overview-ground').textContent.includes('unavailable')")
         assert js("return [...document.querySelectorAll('#overview-ground .ground-report')].every(row=>row.querySelector('a[href^=https]'))"), 'Reported ground impacts link to their NWS bulletin'
@@ -147,6 +147,15 @@ def check(url):
         wait("document.querySelector('#product').value==='mpd'", 'Discussion thumbnail opens MPDs')
         js("document.querySelector('.forecast-preview[data-forecast=ero1]').click()")
         wait("document.querySelector('#product').value==='ero1'", 'Rainfall thumbnail opens Day 1 ERO')
+        for day in range(1,6):
+            js(f"document.querySelector('.forecast-preview[data-forecast=ero{day}]').click()")
+            wait(f"document.querySelector('#product').value==='ero{day}' && document.querySelector('#matrix-day').value==='{day}' && document.querySelector('#focus-headline').textContent.includes('Day {day}') && !document.querySelector('#show-reports').checked", f'Day {day} ERO synchronizes forecast, focus and regional matrix')
+        wait("document.querySelectorAll('.regional-table tbody tr').length===10 && document.querySelectorAll('.regional-table [data-metric=power]').length===10", 'Ten regional rows with infrastructure information')
+        js("document.querySelector('[data-region=VII][data-metric=power]').click()")
+        wait("document.querySelector('#product').value==='power' && document.querySelector('#region').value==='FEMA7'", 'Regional matrix drills into map')
+        js("document.querySelector('#presentation-toggle').click()")
+        wait("document.documentElement.dataset.presentation==='true' && !document.querySelector('#board-view').hidden", 'Presentation mode opens overview')
+        js("document.querySelector('#presentation-toggle').click()")
         click_product('radar')
         js("window.scrollTo(0,0)")
         assert js("return document.querySelectorAll('#impact-strip button[data-kpi]').length===4 && document.querySelector('#impact-strip').getBoundingClientRect().bottom<=document.querySelector('#map-stage').getBoundingClientRect().top")
@@ -186,7 +195,7 @@ def check(url):
             others=[c for c in choices if c!=initial]
             if others:
                 select('focus-product',others[0])
-                wait("document.querySelector('#map-focus-key').textContent===document.querySelector('#focus-product').selectedOptions[0].textContent && document.querySelector('#atlas').dataset.briefingFeatures>0", 'New hazard and map update together')
+                wait("(document.querySelector('#map-focus-key').textContent===document.querySelector('#focus-product').selectedOptions[0].textContent && document.querySelector('#atlas').dataset.briefingFeatures>0) || (/^ero[1-5]$/.test(document.querySelector('#product').value) && document.querySelector('#focus-headline').textContent.includes('Day '+document.querySelector('#product').value.slice(3)))", 'New hazard and map update together')
                 select('focus-product',initial)
                 select('region','CONUS')
             js("document.querySelector('[data-focus-scope=national]').click()")
@@ -282,9 +291,9 @@ def check(url):
         wait("!document.querySelector('#board-view').hidden && document.documentElement.scrollWidth<=392 && document.documentElement.clientWidth<=392",'Phone viewport')
         select('region','CONUS')
         wait("document.querySelector('#atlas').getBoundingClientRect().top>0", 'Phone shows the map below the headline')
-        assert on_screen('#impact-strip') and on_screen('#focus-headline') and on_screen('#atlas'), 'Briefing and geographic map should both appear on opening the phone view'
-        if js("return document.querySelector('#focus-glance').textContent.length>0"):
-            assert on_screen('#focus-glance'), 'Measured amount should be visible beside the mobile briefing'
+        assert on_screen('#impact-strip') and on_screen('#forecast-previews'), 'Opening phone view shows impact measures and forecast evolution'
+        js("document.querySelector('#atlas').scrollIntoView({block:'center'})")
+        assert on_screen('#atlas'), 'Interactive map is visible on a phone after scrolling'
         snap('briefing-phone')
         js("document.querySelector('.river-monitor [data-map-product=ground]').click()")
         wait("document.querySelector('#product').value==='ground' && document.querySelector('[data-ground-source=NWPS]').getAttribute('aria-pressed')==='true'", 'Gauge map selects NWPS')
@@ -324,3 +333,4 @@ def check(url):
 
 
 if __name__=='__main__':check(sys.argv[1])
+

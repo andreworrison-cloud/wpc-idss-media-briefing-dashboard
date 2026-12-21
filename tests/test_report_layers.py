@@ -109,11 +109,28 @@ Location                     Amount    Time/Date       Provider
             self.assertEqual(read.call_count, 2)
             self.assertEqual(read.call_args_list[0], read.call_args_list[1])
         pause.assert_called_once_with(2)
-        for code, headers, expected in [(502, {}, 2), (403, {}, 1), (503, {"Retry-After":"60"}, 1)]:
+        for code, headers, expected in [(502, {}, 6), (403, {}, 1), (503, {"Retry-After":"60"}, 1)]:
             with self.subTest(code=code), patch.object(
                     m, "fetch", side_effect=m.HTTPError(m.BULK, code, "Error", headers, None)) as read:
                 rows, info = m.pns_rows(END)
                 self.assertEqual((rows, info["status"], read.call_count), ([], "unavailable", expected))
+
+    @patch.object(m, "sleep")
+    def test_large_pns_archive_falls_back_to_bounded_windows(self, pause):
+        table = "...SNOWFALL REPORTS...\n...Erie County...\nBuffalo                    3.0 in   0600 AM 11/24"
+        from urllib.parse import urlparse, parse_qs
+        def read(url, *_):
+            q = parse_qs(urlparse(url).query)
+            start = m.instant(q["sdate"][0])
+            finish = m.instant(q["edate"][0])
+            if finish - start > m.timedelta(hours=25):
+                raise ValueError("Archive response exceeded read limit")
+            return archive({NAME:product(table)})
+        with patch.object(m, "fetch", side_effect=read):
+            rows, info = m.pns_rows(END)
+        self.assertEqual(info["status"], "ok")
+        self.assertEqual(info["bulletinsExamined"], 1)
+        self.assertEqual(len(rows), 1)
 
     def test_compact_and_extended_exact_match_once(self):
         rows, kind, _ = parse("""...SNOWFALL REPORTS...
@@ -485,3 +502,4 @@ Olcott                       21 in      0100 PM 11/20""")
 
 if __name__ == "__main__":
     unittest.main()
+

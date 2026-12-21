@@ -1,6 +1,16 @@
 const tileSource = 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}';
 const attribution = '<a href="https://www.usgs.gov/programs/national-geospatial-program/national-map" target="_blank" rel="noopener">USGS The National Map</a>';
 export const MAP_REGIONS = Object.freeze({
+  FEMA1:{label:'FEMA I · New England',bounds:[[40.8,-74],[47.6,-66.5]]},
+  FEMA2:{label:'FEMA II · Mainland',bounds:[[38.8,-80],[45.3,-71.5]]},
+  FEMA3:{label:'FEMA III · Mid-Atlantic',bounds:[[36,-83],[42.5,-74]]},
+  FEMA4:{label:'FEMA IV · Southeast',bounds:[[24.3,-92],[39.5,-74.5]]},
+  FEMA5:{label:'FEMA V · Great Lakes',bounds:[[36,-98],[49.7,-80]]},
+  FEMA6:{label:'FEMA VI · South Central',bounds:[[25.2,-110],[37.5,-88]]},
+  FEMA7:{label:'FEMA VII · Central Plains',bounds:[[35.5,-105],[44,-89]]},
+  FEMA8:{label:'FEMA VIII · Northern Plains / Rockies',bounds:[[36.5,-117],[49.7,-95]]},
+  FEMA9:{label:'FEMA IX · Mainland',bounds:[[31,-125],[42.5,-108]]},
+  FEMA10:{label:'FEMA X · Mainland',bounds:[[41.5,-125],[49.6,-110]]},
   CONUS: {label:'Contiguous U.S.',bounds:[[24.2,-125.3],[49.8,-66.3]]},
   WEST: {label:'West',bounds:[[31,-125.3],[49.4,-101.3]]},
   CENTRAL: {label:'Central U.S.',bounds:[[25,-106.8],[49.6,-83.0]]},
@@ -204,3 +214,4 @@ export function mountBase(L,map,{root=ASSET_ROOT,onStatus,tiles=true,onReference
   }).catch(()=>onStatus?.({layer:'geography',status:'partial',message:'Local state boundaries could not be loaded.'}));
   return {get reference(){return reference;},setStyle:value=>changeStyle(value,true),destroy(){destroyed=true;clearTimeout(timer);map.off('zoomend',onZoom);map.off('moveend',drawLabels);selector?.remove();}};
 }
+

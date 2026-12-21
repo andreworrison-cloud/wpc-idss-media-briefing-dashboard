@@ -1133,19 +1133,35 @@ def correction_series(fname, body):
 def pns_rows(end):
     info = source_info("NWS Public Information Statements via IEM", PNS, end)
     start = end - timedelta(hours=HOURS)
-    url = (
-        BULK
-        + "?"
-        + urlencode(
-            {
-                "pil": "PNS",
-                "fmt": "zip",
-                "limit": "9999",
-                "sdate": stamp(start),
-                "edate": stamp(end + timedelta(minutes=1)),
-            }
-        )
-    )
+    def retrieve(first, last):
+        url = BULK + "?" + urlencode({
+            "pil": "PNS", "fmt": "zip", "limit": "9999",
+            "sdate": stamp(first), "edate": stamp(last),
+        })
+        return bulletin_archive(url, "PNS", 18_000_000, 65_000_000)
+
+    gaps = 0
+    try:
+        archives = [retrieve(start, end + timedelta(minutes=1))]
+    except ERR as exc:
+        # A large 48-hour response can exceed the archive cap or gateway time limit.
+        # Only retry the same coverage in smaller windows in these cases; never
+        # bypass a provider denial or Retry-After. Merge corrections across windows.
+        bounded_failure = str(exc) in ("Archive response exceeded read limit", "Incomplete or oversized archive.")
+        gateway_failure = isinstance(exc, HTTPError) and exc.code in (502, 504) and not (exc.headers or {}).get("Retry-After")
+        if not (bounded_failure or gateway_failure):
+            return [], info
+        middle = start + timedelta(hours=HOURS / 2)
+        archives = []
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(retrieve, start, middle), pool.submit(retrieve, middle, end + timedelta(minutes=1))]
+            for job in jobs:
+                try:
+                    archives.append(job.result())
+                except ERR:
+                    gaps += 1
+        if not archives:
+            return [], info
     records = {}
     products = Counter()
     last = None
@@ -1153,25 +1169,31 @@ def pns_rows(end):
     editions = []
     superseded = 0
     try:
-        buf = bulletin_archive(url, "PNS", 18_000_000, 65_000_000)
-        with ZipFile(BytesIO(buf)) as z:
-            entries = z.infolist()
-            for f in entries:
-                if f.is_dir():
-                    continue
-                read += 1
-                try:
-                    body = z.read(f).decode("utf-8", errors="replace").replace("\r", "")
-                    rows, kind, issued = pns_product(f.filename, body, end)
-                    if kind in ("partial", "measurement", "unresolvedStations"):
-                        series, corrected = correction_series(f.filename, body)
-                        editions.append((issued, series, corrected, rows, kind))
-                except (ValueError, csv.Error, BadZipFile, KeyError):
-                    products["unsupported"] += 1
-                    continue
-                products[kind] += 1
-                if issued:
-                    last = max(last, issued) if last else issued
+        seen = set()
+        for buf in archives:
+            with ZipFile(BytesIO(buf)) as z:
+                entries = z.infolist()
+                for f in entries:
+                    if f.is_dir():
+                        continue
+                    read += 1
+                    try:
+                        body = z.read(f).decode("utf-8", errors="replace").replace("\r", "")
+                        signature = (f.filename, sha256(body.encode()).hexdigest())
+                        if signature in seen:
+                            read -= 1
+                            continue
+                        seen.add(signature)
+                        rows, kind, issued = pns_product(f.filename, body, end)
+                        if kind in ("partial", "measurement", "unresolvedStations"):
+                            series, corrected = correction_series(f.filename, body)
+                            editions.append((issued, series, corrected, rows, kind))
+                    except (ValueError, csv.Error, BadZipFile, KeyError):
+                        products["unsupported"] += 1
+                        continue
+                    products[kind] += 1
+                    if issued:
+                        last = max(last, issued) if last else issued
     except ERR:
         return [], info
     active = []
@@ -1203,9 +1225,12 @@ def pns_rows(end):
     note = "Individual time-stamped PNS measurements use station coordinates when published. Daily multi-element climate-summary tables are outside this index."
     if active_kinds["unresolvedStations"]:
         note += " Some alternate station names could not be reconciled between bulletin tables. The verified compact observations are retained."
+    if gaps:
+        note += " One of the bounded archive windows was unavailable; only verified records from the other window are shown."
     info.update(
         asOf=stamp(end),
-        status="partial" if incomplete else "ok",
+        status="partial" if incomplete or gaps else "ok",
+        missingArchiveWindows=gaps,
         bulletinsExamined=read,
         tableProducts=products["measurement"] + products["partial"] + products["unresolvedStations"],
         otherProducts=products["other"],
@@ -1334,3 +1359,4 @@ def collect(now, board=None):
 
 if __name__ == "__main__":
     print(json.dumps(collect(datetime.now(UTC)), ensure_ascii=False, allow_nan=False))
+

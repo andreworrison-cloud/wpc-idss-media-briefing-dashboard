@@ -1,7 +1,8 @@
-import {readRelease,recoverRelease} from './release.js?v=20261214';
-import {mountOverview} from './overview.js?v=20261209';
+import {readRelease,recoverRelease} from './release.js?v=20261221';
+import {mountOverview} from './overview.js?v=20261221';
+import {mountRegionalMatrix,mountExtremes,renderFeaturedMessages} from './regional-briefing.js';
 import {mountImpactStrip} from './impact-strip.js';
-import {mountFocusDesk} from './focus-desk.js';
+import {mountFocusDesk} from './focus-desk.js?v=20261221';
 import {currentRadar} from './browser-radar.js';
 import {renderImpacts,selectedExposure,selectExposureFocus,powerLevel,setPowerLevel} from './impacts.js?v=20261214-times';
 import {exposureRecords,currentGroundReports,impactNames,alertTimes} from './impact-logic.js?v=20261214-times';
@@ -31,7 +32,7 @@ const table=(headers,lines)=>'<div class="scroll-table"><table><thead><tr>'+head
 const impactIDs=['exposure','power','aviation','ground'];
 const blankScope=()=>({name:'',states:[],wfos:[],family:'',hours:24,exposure_id:'',band_id:''});
 let board=null, handoff=null, map=null, mapModuleFailed=false, product='radar', currentImpact='exposure', loading=false;
-let groundSource='all';
+let groundSource='all', alertFamily='all';
 let scope=blankScope(), briefText='', catalogPage=0, catalogRows=[], legend=null, loop=null, frame=null, frameStamp=null;
 const notices=new Map();
 const views = new Set([...document.querySelectorAll('[data-view]')].map(el=>el.dataset.view));
@@ -108,6 +109,7 @@ function writeLegend(result) {
   }).join('');
   const weather=board?.weather||{}, obj=product==='radar'?weather.radar:product==='mpd'?weather.mpd:product==='winter'?weather.winter?.layers?.find(l=>l.id===$('winter-layer').value):null;
   let href=obj?.source_url;
+  if(/^ero[1-5]$/.test(product))href=activeDay(board,Number(product.slice(3)))?.source_url||refs.ero;
   $('map-phase').textContent=product==='radar'&&obj?[obj.domain,obj.units].filter(Boolean).join(' · '):data.phase||'';
   if(product==='radar')href=obj?.source_url||obj?.source_data_url||obj?.dashboard_url;
   const label=product==='radar'?(obj?.provider||'Radar source'):product==='mpd'?'WPC MetWatch':'Official product';
@@ -160,7 +162,7 @@ function syncControls() {
 }
 async function startMap() {
   try{
-    const {mountCommandMap,MAP_REGIONS}=await import('./command-map.js?v=20261214-times');
+    const {mountCommandMap,MAP_REGIONS}=await import('./command-map.js?v=20261221');
     if(MAP_REGIONS)$('region').innerHTML=Object.entries(MAP_REGIONS).map(([key,rec])=>option(key,rec.label||key)).join('');
     $('region').value='CONUS';
     map=mountCommandMap($('atlas'),{basemap:$('base-style').value,basemapControl:false,pointPanel:$('nearby-panel'),
@@ -173,19 +175,29 @@ function updateMap(newBoard=false) {
   syncControls();focusDesk.syncMapKey(product);if(!map)return;
   const pick=board?selectedExposure(board):{};
   const query={product,powerMode:({auto:'auto',state:'states',county:'counties'})[powerLevel()],reportHours:Number($('report-hours').value)||48, layers:{reports:$('show-reports').checked,alerts:$('show-alerts').checked,mpds:$('show-mpds').checked,radar:$('show-radar').checked,counties:$('show-counties').checked},observation:$('map-observation').value,source:$('report-source').value||'all',winterLayer:$('winter-layer').value||'winter_alerts',radarFrame:frame,exposureRecord:pick.record||null,exposureBand:pick.band||null,exposureState:pick.state||''};
-  query.groundSource=groundSource;query.briefingFocus=product==='radar'?focusDesk.mapContext():null;
+  query.groundSource=groundSource;query.alertFamily=alertFamily;query.briefingFocus=product==='radar'?focusDesk.mapContext():null;
   query.showReportAmounts=$('show-report-amounts').checked;
   if(newBoard||!board)query.board=board;
   map.update(query);
 }
-function showMap(name, scroll=false) {
+function syncFocusWidgets(){const c=focusDesk.getSelection();visualOverview?.updateFocus(c);kpiStrip.update(board,c);}
+function showMap(name, scroll=false, family='all') {
+  alertFamily=family;
   if(![...$('product').options].some(o=>o.value===name))return;
   if(location.hash==='#reports-map' && name!=='observations')history.replaceState(null,'','#board');
-  if(name!==product){stopLoop();$('map-detail').hidden=true;for(const key of [...notices.keys()])if(key!=='basemap')notices.delete(key);$('map-notice').textContent=[...notices.values()].join(' ');}
+  if(/^ero[1-5]$/.test(name)&&board){
+    const day=Number(name.slice(3));focusDesk.selectDay(day);syncFocusWidgets();regionalMatrix?.setDay(day);
+  }
+  if(name!==product){
+    // Forward-looking products must not inherit clutter from the current radar scene.
+    $('show-reports').checked=name==='radar'||name==='observations';
+    $('show-mpds').checked=name==='radar'||name==='mpd';
+    $('show-alerts').checked=false;$('show-radar').checked=false;
+    stopLoop();$('map-detail').hidden=true;for(const key of [...notices.keys()])if(key!=='basemap')notices.delete(key);$('map-notice').textContent=[...notices.values()].join(' ');}
   if(scroll)navigate('board');
-  product=name;$('product').value=name;updateMap();
+  product=name;$('product').value=name;updateMap();for(const b of document.querySelectorAll('.forecast-preview'))b.setAttribute('aria-pressed',String(b.dataset.forecast===name||(name==='winter'&&b.dataset.forecast===({wssi_d1:'winter',wssi_d2:'winter2',wssi_d3:'winter3'})[$('winter-layer').value])));
   const titles={radar:'U.S. hazard map',winter:'Winter weather',mpd:'Mesoscale Precipitation Discussions',alerts:'NWS watches, warnings and advisories',observations:'Storm reports and observations',outlook:'Days 3–7 hazards',power:'Utility outages',aviation:'FAA airport notices',ground:'Ground impacts',exposure:'Resident exposure'};
-  $('map-heading').textContent=titles[name]||('Day '+name.slice(3)+' excessive rainfall');
+  $('map-heading').textContent=(name==='alerts'&&alertFamily!=='all'?{flood:'Flood alerts',severe:'Severe storm alerts',wind:'Wind alerts'}[alertFamily]:titles[name])||('Day '+name.slice(3)+' excessive rainfall');
   if(scroll)requestAnimationFrame(()=>{$('map-stage').scrollIntoView({block:'start'});});
 }
 function showImpact(id) {
@@ -218,24 +230,33 @@ const kpiStrip=mountImpactStrip($('impact-strip'),(id,choice)=>{
   showImpact(id);navigate(id==='aviation'?'aviation':'impacts');
 });
 const focusDesk=mountFocusDesk({
-  onChange() { visualOverview?.updateFocus(focusDesk.getSelection());kpiStrip.update(board,focusDesk.getSelection());showMap('radar');map?.fitBriefing(); },
+  onChange() {
+    const c=focusDesk.getSelection();syncFocusWidgets();
+    if(c?.kind==='ero'){showMap('ero'+c.day);map?.fitFootprint(c.features);}
+    else {showMap('radar');map?.fitBriefing();}
+  },
   onScopeChange() { updateMap(); },
   onFit() {
-    showMap('radar');
-    if (map?.fitBriefing()) $('map-stage').scrollIntoView({block:'nearest'});
+    const c=focusDesk.getSelection();
+    if(c?.kind==='ero')showMap('ero'+c.day);else showMap('radar');
+    if (c?.kind==='ero'?map?.fitFootprint(c.features):map?.fitBriefing()) $('map-stage').scrollIntoView({block:'nearest'});
   },
   onLocate(row) {
     if (!map || !Number.isFinite(row.longitude) || !Number.isFinite(row.latitude)) {
       writeDetail(reportPresentation(row));
     } else {
-      showMap('radar');
+      showMap('observations');
       map.focus({...row,...reportPresentation(row)});
     }
     $('map-stage').scrollIntoView({block:'nearest'});
   }
 });
 if($('forecast-previews'))visualOverview=mountOverview((id,region)=>{
-  if(id==='winter'&&[...$('winter-layer').options].some(o=>o.value==='wssi_d1'))$('winter-layer').value='wssi_d1';
+  if(id.startsWith('winter')){
+    const layer='wssi_d'+(id==='winter'?1:Number(id.slice(6)));
+    if([...$('winter-layer').options].some(o=>o.value===layer))$('winter-layer').value=layer;
+    id='winter';
+  }
   showMap(id,true);
   if([...$('region').options].some(o=>o.value===region)){$('region').value=region;map?.region(region);}
 });
@@ -244,6 +265,33 @@ $('overview-exposure-map')?.addEventListener('click',()=>{
   if(!board||!selection)return;
   selectExposureFocus(board,selection);renderImpactDetails();showMap('exposure',true);
 });
+const regionalMatrix=mountRegionalMatrix($('regional-matrix'),(region,key,day,c)=>{
+  if(key==='brief'){
+    navigate('brief');$('brief-name').value='FEMA Region '+region.id+' · '+region.name+' weather briefing';
+    $('brief-states').value=region.states.join(', ');$('brief-family').value='';$('brief-footprint').value='';$('brief-wfos').value='';
+    $('brief-form').requestSubmit();return;
+  }
+  $('regional-detail').textContent='Region '+region.id+' · '+region.name+' · '+c.label+' · '+c.detail+(['II','IX','X'].includes(region.id)?' · Map centers on mainland; select territories, Alaska or Hawaiʻi separately.':'')+'.';
+  const products={ero:'ero'+day,winter:'winter',flood:'alerts',severe:'alerts',wind:'alerts',power:'power',aviation:'aviation',river:'ground',ground:'ground'};
+  if(key==='winter'&&[...$('winter-layer').options].some(o=>o.value==='wssi_d1_3'))$('winter-layer').value='wssi_d1_3';
+  if(key==='river'||key==='ground')groundSource=key==='river'?'NWPS':'LSR';
+  showMap(products[key],true,['flood','severe','wind'].includes(key)?key:'all');$('region').value=region.map;map?.region(region.map);
+});
+const extremes=mountExtremes($('overview-extremes'),focusReport);
+const present=$('presentation-toggle');
+function presentation(active){
+  document.documentElement.dataset.presentation=String(active);present.setAttribute('aria-pressed',String(active));
+  $('presentation-print').hidden=!active;present.querySelector('span').textContent=active?'Exit presentation':'Present';present.title=active?'Exit presentation (Esc)':'Presentation mode';
+  if(active){navigate('board');window.scrollTo({top:0});}
+  requestAnimationFrame(()=>map?.invalidateSize());
+}
+$('presentation-print').onclick=()=>window.print();
+for(const img of document.querySelectorAll('[data-official-graphic]')){
+  const unavailable=()=>{img.hidden=true;img.closest('article').querySelector('small').textContent='Graphic unavailable · Open official source ↗';};
+  img.addEventListener('error',unavailable);if(img.complete&&!img.naturalWidth)unavailable();
+}
+present.onclick=()=>presentation(present.getAttribute('aria-pressed')!=='true');
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&present.getAttribute('aria-pressed')==='true')presentation(false);});
 const settings=$('map-settings');
 function closeLayers(){settings.open=false;settings.querySelector('summary').focus({preventScroll:true});}
 $('close-layers').onclick=closeLayers;
@@ -345,7 +393,7 @@ function renderSources() {
   const winterAlerts=winter&&{...winter,note:winter.issues?.join(' ')||
     (winter.status==='none'?'No active winter alerts.':Number.isInteger(winter.event_count)?fmt(winter.event_count)+' alert messages with verified boundaries.':null)};
   const entries=[['Radar reflectivity',w.radar,w.radar?.valid_time,w.radar?.checked_at,w.radar?.source_url||w.radar?.source_data_url||w.radar?.dashboard_url],
-    ['WPC Mesoscale Precipitation Discussions',w.mpd,w.mpd?.features?.[0]?.properties?.issued,w.mpd?.checked_at,w.mpd?.source_url],
+    ['WPC Mesoscale Precipitation Discussions',w.mpd&&{...w.mpd,note:w.mpd.reason},w.mpd?.features?.[0]?.properties?.issued,w.mpd?.checked_at,w.mpd?.source_url],
     ['NWS winter alerts',winterAlerts,winter?.issued,winter?.retrieved_at,'https://www.weather.gov/'],
     ['Winter forecasts and snow analyses',forecastStatus,latest,w.winter?.retrieved_at,'https://www.weather.gov/wssi/'],
     ['NWS Local Storm Reports · 48 h',src.lsr,src.lsr?.latestIssuedAt,obs.checkedAt,src.lsr?.sourceUrl],
@@ -407,6 +455,7 @@ function route() {
   }else if(hash!=='main')window.scrollTo({top:0});
 }
 function navigate(view) {
+  if(view!=='board'&&present?.getAttribute('aria-pressed')==='true')presentation(false);
   if(!views.has(view)&&view!=='aviation')return;
   if(location.hash!=='#'+view)history.pushState(null,'','#'+view);
   route();
@@ -422,7 +471,7 @@ function renderImpactDetails(){
 }
 function render() {
   $('impact-strip').setAttribute('aria-busy','false');
-  focusDesk.update(board);kpiStrip.update(board,focusDesk.getSelection());visualOverview?.update(board,focusDesk.getSelection());configureProducts();
+  focusDesk.update(board);if(/^ero[1-5]$/.test(product))focusDesk.selectDay(Number(product.slice(3)));kpiStrip.update(board,focusDesk.getSelection());visualOverview?.update(board,focusDesk.getSelection());configureProducts();regionalMatrix.update(board);extremes.update(board.weather?.observations);renderFeaturedMessages($('featured-messages'),board);
   renderImpactDetails();showImpact(currentImpact);
   reports.update(board.weather?.observations);updateMap(true);renderPriorities();renderMessages();renderSources();renderCatalog();chooseBrief();renderBrief();
   const t=board.recovery?.collectorRevision||board.revision||board.captured_at;
@@ -479,3 +528,4 @@ kpiStrip.update(null,null);
 for(const node of $('impact-strip').querySelectorAll('.kpi-context'))node.textContent='Loading source data…';
 for(const node of $('impact-strip').querySelectorAll('.kpi-time'))node.textContent='';
 showImpact(currentImpact);route();startMap();refresh();loadShift();
+

@@ -285,11 +285,22 @@ function observationEvidence(board, selected, now) {
  * measurement type. An observation can be carried in more than one bulletin. A missing or incomplete
  * geometry, collection, or location yields null, with availableLocalCount preserving known matches.
  */
-export function briefingFocus(board, requestedId='', now=Date.now()) {
+export function briefingFocus(board, requestedId='', now=Date.now(), forecastDay=null) {
   const {choices,status}=collectChoices(board,now);
-  const selected=choices.find(item=>item.id===requestedId) || choices[0] || null;
+  let selected=forecastDay ? choices.find(item=>item.kind==='ero'&&item.day===forecastDay) : choices.find(item=>item.id===requestedId) || choices[0] || null;
+  if(forecastDay&&!selected){
+    const d=activeDay(board,forecastDay,now),features=(d?.features||[]).filter(polygon);
+    const rank=Math.max(0,...features.map(f=>Number(f.properties?.rank)||0));
+    const top=features.find(f=>f.properties?.rank===rank)?.properties?.risk;
+    const label='Day '+forecastDay+' '+(d?.no_risk_area?'ERO · no risk area issued':top?top+' Risk of excessive rainfall · exposure unavailable':'ERO · current coverage unconfirmed');
+    selected={id:'ero-display-'+forecastDay,kind:'ero',day:forecastDay,family:'flood',label,population:null,states:[],
+      validStart:d?.valid_start,validEnd:d?.valid_end,freshUntil:d?.fresh_until,asOf:d?.retrieved_at,sourceLabel:'WPC Excessive Rainfall Outlook',sourceUrl:d?.source_url,
+      features:top?features.filter(f=>f.properties?.rank===rank):[],color:ERO_COLORS[top]||'#4682b4',geometryComplete:false,phase:'upcoming'};
+    choices.push(selected);
+  }
   return {status, choices, selected, evidence:observationEvidence(board,selected,now)};
 }
 
 // Shared with the exposure worker so resident and observation footprints use identical ring rules.
 export {indexAreas, contains};
+

@@ -1,15 +1,17 @@
 import {activeDay} from './logic.js';
+import {exposureRecords} from './impact-logic.js';
 import {loadReference, MAP_REGIONS} from './geographic-base.js';
 import {ERO_COLORS, WSSI_COLORS} from './hazard-palette.js';
 
-const specs=[['ero1','Excessive rainfall','Day 1'],['winter','Winter storm severity','Day 1'],['mpd','Precipitation discussions','Active MPDs']];
+const specs=[...Array.from({length:5},(_,i)=>['ero'+(i+1),'Day '+(i+1),'Excessive rainfall']),['winter','WSSI','Day 1'],['winter2','WSSI','Day 2'],['winter3','WSSI','Day 3'],['mpd','MPDs','Active discussions']];
 const supported=new Set(['current','ok','partial','none']);
 const otherStates=new Set(['AK','HI','PR','VI','GU','MP','AS']);
 const sourceTime=t=>Number.isFinite(Date.parse(t))?new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(Date.parse(t))+' UTC':'';
 const polygons=f=>f?.geometry?.type==='Polygon'||f?.geometry?.type==='MultiPolygon';
 const fresh=(s,now)=>supported.has(s?.status)&&Date.parse(s.fresh_until)>now;
-const colors={ero1:ERO_COLORS,winter:WSSI_COLORS};
-function category(id,f){return id==='ero1'?f?.properties?.risk:f?.properties?.impact||f?.properties?.label;}
+const isERO=id=>/^ero[1-5]$/.test(id);
+const colors=id=>isERO(id)?ERO_COLORS:WSSI_COLORS;
+function category(id,f){return isERO(id)?f?.properties?.risk:f?.properties?.impact||f?.properties?.label;}
 function featuresFor(source){return (Array.isArray(source?.features)?source.features:[]).filter(polygons).slice().sort((a,b)=>(a.properties?.rank??-1)-(b.properties?.rank??-1));}
 export function previewData(id,board,now=Date.now()){
   const model={features:[],message:'Current product unavailable',time:'',region:'CONUS',color:null};
@@ -40,18 +42,23 @@ export function previewData(id,board,now=Date.now()){
     }
     return model;
   }
-  const source=id==='ero1'?activeDay(board,1,now):board?.weather?.winter?.layers?.find(l=>l.id==='wssi_d1');
+  const source=isERO(id)?activeDay(board,Number(id.slice(3)),now):board?.weather?.winter?.layers?.find(l=>l.id==='wssi_d'+(id==='winter'?1:Number(id.slice(6))));
   if(!source||!fresh(source,now)||!(Date.parse(source.valid_end)>now))return model;
   model.features=featuresFor(source);const highest=model.features[model.features.length-1];
   const name=category(id,highest);
   if(highest){
-    model.color=colors[id][name]||null;
-    model.message=id==='ero1'?name+' risk':name==='Winter Weather Area'?name:name+' impacts';
+    model.color=colors(id)[name]||null;
+    model.message=isERO(id)?name+' risk':name==='Winter Weather Area'?name:name+' impacts';
     if(source.status==='partial'||source.collapsed_display_rings)model.message+=' · partial';
-  } else if(id==='ero1'&&source.no_risk_area===true)model.message='No risk area issued';
-  else if(id==='winter'&&source.status==='none')model.message='No mapped winter impacts';
+  } else if(isERO(id)&&source.no_risk_area===true)model.message='No risk area issued';
+  else if(id.startsWith('winter')&&source.status==='none')model.message='No mapped winter impacts';
   else model.message='Coverage unconfirmed';
-  model.time='Valid to '+sourceTime(source.valid_end);
+  model.time=sourceTime(source.valid_start)+' – '+sourceTime(source.valid_end);
+  model.issue=sourceTime(source.issued);
+  if(isERO(id)){
+    const record=exposureRecords(board,now).find(r=>r.group==='ero'&&r.day===Number(id.slice(3))&&Date.parse(r.issued)===Date.parse(source.issued)&&Date.parse(r.valid_start)===Date.parse(source.valid_start)&&Date.parse(r.valid_end)===Date.parse(source.valid_end));
+    model.population=record&&['ok','current'].includes(record.status)&&Number.isFinite(record.population)?record.population:null;
+  }
   return model;
 }
 const rad=Math.PI/180,n=(Math.sin(29.5*rad)+Math.sin(45.5*rad))/2,C=Math.cos(29.5*rad)**2+2*n*Math.sin(29.5*rad);
@@ -99,7 +106,7 @@ function paint(canvas,id,model,geo){
   ctx.strokeStyle=dark?'#758e9c':'#829ba3';ctx.lineWidth=.52;ctx.stroke(plate.base);
   for(const f of model.features){
     let shape=plate.weather.get(f.geometry);if(!shape){shape=plate.path(f.geometry);plate.weather.set(f.geometry,shape);}
-    const color=colors[id]?.[category(id,f)]||(id==='mpd'?'#aa70df':null);if(!color)continue;
+    const color=(id==='mpd'?null:colors(id)[category(id,f)])||(id==='mpd'?'#aa70df':null);if(!color)continue;
     ctx.fillStyle=color;ctx.globalAlpha=id==='mpd'?.68:.93;ctx.fill(shape,'evenodd');ctx.globalAlpha=1;
     ctx.strokeStyle=id==='mpd'?(dark?'#f2dfff':'#642389'):color;ctx.lineWidth=id==='mpd'?1.7:.48;ctx.stroke(shape);
   }
@@ -114,9 +121,9 @@ export function mountForecastPreviews(container,onOpen){
     const head=el('span','forecast-head');head.append(el('strong','',title),el('small','',period));
     const plot=el('span','forecast-plot'), canvas=el('canvas',''), area=el('small','forecast-area','CONUS');
     canvas.setAttribute('aria-hidden','true');plot.append(canvas,area);
-    const value=el('strong','forecast-value','Loading product…'),when=el('small','forecast-time','');
-    button.append(head,plot,value,when);container.append(button);
-    const card={id,canvas,area,value,when,model:null};
+    const value=el('strong','forecast-value','Loading product…'),when=el('small','forecast-time',''), exposure=el('small','forecast-exposure','');
+    button.append(head,plot,value,when,exposure);(isERO(id)?container:document.getElementById('secondary-forecasts')||container).append(button);
+    const card={id,canvas,area,value,when,exposure,button,model:null};
     button.onclick=()=>onOpen(id,card.model?.region||'CONUS');return card;
   });
   function redraw(){if(reference)for(const c of cards)if(c.model)paint(c.canvas,c.id,c.model,reference);}
@@ -129,8 +136,11 @@ export function mountForecastPreviews(container,onOpen){
       c.model=previewData(c.id,board,now);
       c.area.textContent=c.model.region==='CONUS'?'CONUS':MAP_REGIONS[c.model.region].label;
       c.value.textContent=c.model.message;c.when.textContent=c.model.time;
+      c.exposure.textContent=isERO(c.id)?(Number.isFinite(c.model.population)?new Intl.NumberFormat('en-US',{notation:'compact',maximumFractionDigits:1}).format(c.model.population)+' est. residents · all risks':'Exposure unavailable'):'';
+      c.button.title=[c.model.issue&&'Issued '+c.model.issue,c.model.time&&'Valid '+c.model.time,Number.isFinite(c.model.population)?c.model.population.toLocaleString('en-US')+' estimated residents (all risk areas)':''].filter(Boolean).join(' · ');
       c.value.style.setProperty('--signal',c.model.color||'var(--soft)');
     }
     fetchBase();redraw();
   }};
 }
+

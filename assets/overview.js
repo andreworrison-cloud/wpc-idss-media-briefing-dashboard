@@ -4,7 +4,7 @@ import {outageBand, OUTAGE_LEGEND, sectionStatus} from './outage-layer.js';
 import {availableRows,reportWindowEnd,sourceCountsLabel,timeBins} from './observed-graphics.js?v=20261209';
 import {safeURL} from './logic.js';
 import {inkFor} from './hazard-palette.js';
-import {mountForecastPreviews} from './forecast-previews.js';
+import {mountForecastPreviews} from './forecast-previews.js?v=20261221';
 
 const number = new Intl.NumberFormat('en-US');
 const dateTime = new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
@@ -228,3 +228,4 @@ export function mountOverview(onForecast){
     reportHistogram(byId('overview-report-time'),board?.weather?.observations,now);updateFocus(choice);previews.update(board,now);
   }};
 }
+
