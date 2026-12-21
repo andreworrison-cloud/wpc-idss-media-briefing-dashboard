@@ -150,7 +150,12 @@ def check(url):
         for day in range(1,6):
             js(f"document.querySelector('.forecast-preview[data-forecast=ero{day}]').click()")
             wait(f"document.querySelector('#product').value==='ero{day}' && document.querySelector('#matrix-day').value==='{day}' && document.querySelector('#focus-headline').textContent.includes('Day {day}') && !document.querySelector('#show-reports').checked", f'Day {day} ERO synchronizes forecast, focus and regional matrix')
-        wait("document.querySelectorAll('.regional-table tbody tr').length===10 && document.querySelectorAll('.regional-table [data-metric=power]').length===10", 'Ten regional rows with infrastructure information')
+        wait("document.querySelectorAll('.regional-table tbody tr').length===10 && document.querySelectorAll('.regional-table [data-metric=power]').length===10 && document.querySelectorAll('.regional-table [data-metric=road]').length===10", 'Ten regional rows with infrastructure information')
+        assert js("return document.querySelector('#camera-monitor-link').href.startsWith('https://script.google.com/a/macros/noaa.gov/') && document.querySelector('#camera-monitor-link').textContent.includes('NOAA sign-in required') && document.querySelector('#road-conditions-link').href==='https://highways.fhwa.dot.gov/traffic-info'")
+        select('exposure-region','VII')
+        wait("document.querySelectorAll('#regional-exposure-forecast button').length===5", 'Regional five-day exposure')
+        js("document.querySelector('[data-region=VII][data-metric=road]').click()")
+        wait("document.querySelector('#product').value==='ground' && document.querySelector('[data-ground-source=Road]').getAttribute('aria-pressed')==='true'", 'Road evidence selects closure reports only')
         js("document.querySelector('[data-region=VII][data-metric=power]').click()")
         wait("document.querySelector('#product').value==='power' && document.querySelector('#region').value==='FEMA7'", 'Regional matrix drills into map')
         js("document.querySelector('#presentation-toggle').click()")
@@ -290,8 +295,9 @@ def check(url):
         api(prefix+'/goog/cdp/execute', {'cmd':'Emulation.setDeviceMetricsOverride','params':{'width':390,'height':844,'deviceScaleFactor':1,'mobile':True}})
         wait("!document.querySelector('#board-view').hidden && document.documentElement.scrollWidth<=392 && document.documentElement.clientWidth<=392",'Phone viewport')
         select('region','CONUS')
-        wait("document.querySelector('#atlas').getBoundingClientRect().top>0", 'Phone shows the map below the headline')
-        assert on_screen('#impact-strip') and on_screen('#forecast-previews'), 'Opening phone view shows impact measures and forecast evolution'
+        js("window.scrollTo({top:0,behavior:'instant'})")
+        wait("window.scrollY<=1 && document.querySelector('#atlas').getBoundingClientRect().top>0", 'Phone shows the map below the headline')
+        assert on_screen('#impact-strip') and on_screen('#forecast-previews'), ('Opening phone view shows impact measures and forecast evolution',js("return {y:scrollY,h:innerHeight,kpi:document.querySelector('#impact-strip').getBoundingClientRect().top,forecast:document.querySelector('#forecast-previews').getBoundingClientRect().top}"))
         js("document.querySelector('#atlas').scrollIntoView({block:'center'})")
         assert on_screen('#atlas'), 'Interactive map is visible on a phone after scrolling'
         snap('briefing-phone')

@@ -37,6 +37,13 @@ function chartNode(tag,attrs) {
   for(const [key,v] of Object.entries(attrs))el.setAttribute(key,v);
   return el;
 }
+export function recentOutageChange(history,now=Date.now(),hours=3){
+  const counts=history?.counts,start=Date.parse(history?.start),step=15*60000;
+  if(history?.status!=='current'||!recent(history.as_of,now,30)||history.step_minutes!==15||!Number.isFinite(start)||!Array.isArray(counts))return null;
+  const last=counts.length-1,earlier=last-hours*4;
+  if(!Number.isInteger(earlier)||earlier<0||!validCount(counts[last])||!validCount(counts[earlier])||start+last*step>now+120000||now-(start+last*step)>30*60000)return null;
+  return {change:counts[last]-counts[earlier],hours,start:new Date(start+earlier*step).toISOString(),end:new Date(start+last*step).toISOString(),count:counts[last]};
+}
 function outageHistory(el,history,now) {
   el.replaceChildren();
   const counts=history?.counts;
@@ -65,6 +72,13 @@ function outageHistory(el,history,now) {
   const axis=node('div','chart-axis');
   axis.append(node('span','',dateTime.format(start)+' UTC'),node('strong','','Peak '+number.format(peak)),node('span','',dateTime.format(end)+' UTC'));
   el.append(label,svg,axis);
+  const delta=recentOutageChange(history,now);
+  if(delta){
+    const line=node('div','outage-change');
+    const sign=delta.change>0?'+':delta.change<0?'−':'';
+    line.append(node('strong','',sign+number.format(Math.abs(delta.change))),node('span','','accounts · past '+delta.hours+' h · all causes'));
+    line.dataset.direction=delta.change>0?'up':delta.change<0?'down':'same';line.title='National reported customer-account difference, '+stamp(delta.start)+' to '+stamp(delta.end)+'. Reporting coverage may change.';el.append(line);
+  }
 }
 function mountPower(el) {
   const trend=node('div','outage-history'), grid=node('div','state-mosaic'), readout=node('div','state-readout'), legend=node('div','mosaic-legend'), source=sourceLine('');

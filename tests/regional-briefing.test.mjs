@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {regionalModel,REGIONS,measurementLeaders} from '../assets/regional-briefing.js';
+import {regionalModel,REGIONS,measurementLeaders,forecastExposureSeries} from '../assets/regional-briefing.js';
+import {recentOutageChange} from '../assets/overview.js';
 import {previewData} from '../assets/forecast-previews.js';
 import {briefingFocus} from '../assets/briefing-focus.js';
 const now=Date.parse('2026-12-21T16:30Z');
@@ -23,7 +24,8 @@ test('forecast day changes only forecast cells; severe, power and aviation remai
  assert.equal(second.severe.label,'1');assert.equal(second.aviation.label,'1');assert.equal(second.river.label,'1');assert.equal(second.ground.label,'—');
 });
 test('partial or stale records never masquerade as zero',()=>{
- const b=snapshot();b.impacts.power.states_as_of=at(-2);assert.equal(row(b,2).power.label,'—');
+ const b=snapshot();b.impacts.power.states_as_of=at(-2);assert.equal(row(b,2).power.label,'70');
+ b.impacts.power.states_as_of=at(-31);assert.equal(row(b,2).power.label,'—');
  b.impacts.exposure.groups.ero[1].issued=at(-30);assert.equal(row(b,2).ero.label,'—');
  assert.equal(row(b,2,'I').power.label,'—');
  b.sources.alerts.status='partial';assert.equal(row(b,2,'I').severe.label,'—');
@@ -40,4 +42,30 @@ test('measured leaders filter wrong units, expired observations and duplicate me
  const b=snapshot(),base={sourceType:'LSR',measurementType:'snowfall',unit:'in',qualifier:'Measured',place:'Place',state:'KS',office:'TOP',url:'https://mesonet.agron.iastate.edu/a',observedAt:at(-5),issuedAt:at(-3),value:5};
  b.weather.observations.features=[{...base,id:'1'},{...base,id:'2'},{...base,id:'3',value:99,unit:'cm'},{...base,id:'4',value:10,observedAt:at(-400)},{...base,id:'5',value:11,qualifier:'Estimated'}];
  assert.deepEqual(measurementLeaders(b.weather.observations,6,now)[0].values.map(v=>v.id),['1']);
+});
+
+test('region exposure uses matching edition, exclusive bands and no incomplete zero',()=>{
+ const b=snapshot(),series=forecastExposureSeries(b,'VII',now);
+ assert.deepEqual(series.map(x=>x.amount),[0,3000,3000,3000,3000]);
+ assert.deepEqual(series[1].bands.map(x=>x.amount),[2000,1000]);
+ assert.equal(forecastExposureSeries(b,'I',now)[1].amount,0);
+ b.impacts.exposure.groups.ero[1].status='partial';
+ assert.equal(forecastExposureSeries(b,'I',now)[1].amount,null);
+ b.impacts.exposure.groups.ero[2].bands[0].states.pop();
+ assert.equal(forecastExposureSeries(b,'VII',now)[2].amount,null);
+});
+test('road column counts closure reports once, recognizes capped inventory and does not count stranded vehicles',()=>{
+ const b=snapshot(),g=b.impacts.ground.reports;
+ g.status='ok';g.supportedCategories=['roadClosure'];g.items=[{id:'a',state:'KS',observedAt:at(-3),categories:['roadClosure','rescue']},{id:'b',state:'KS',observedAt:at(-4),categories:['strandedVehicle']}];g.availableCount=2;
+ assert.equal(row(b,2).road.label,'1');assert.equal(row(b,2).ground.label,'2');
+ g.availableCount=3;assert.equal(row(b,2).road.partial,true);assert.equal(row(b,2,'I').road.label,'—');
+});
+test('CAP bulletin matrix avoids double counting reconciled VTEC warnings',()=>{
+ const b=snapshot();b.sources.alerts.events.push({...b.sources.alerts.events[0],id:'vtec',unit:'VTEC warning'});
+ assert.equal(row(b,2).severe.label,'1');
+});
+test('national outage change uses independently dated exact endpoints',()=>{
+ const h={status:'current',as_of:at(0),start:at(-180),step_minutes:15,counts:Array.from({length:13},(_,i)=>100+i)};
+ assert.equal(recentOutageChange(h,now).change,12);
+ h.counts[0]=null;assert.equal(recentOutageChange(h,now),null);
 });

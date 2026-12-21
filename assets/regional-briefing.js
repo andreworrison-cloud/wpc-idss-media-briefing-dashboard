@@ -3,6 +3,7 @@ import {activeAirEvents, currentRivers, currentGroundReports, exposureRecords, f
 import {ERO_COLORS,WSSI_COLORS,alertStyle} from './hazard-palette.js';
 import {availableRows,collectionState,reportWindowEnd,scopedReports,reportAmount} from './observed-graphics.js';
 import {eligibleReport} from './report-evidence.js';
+import {sectionStatus} from './outage-layer.js';
 
 // FEMA regional groupings: https://www.fema.gov/about/organization/regions
 // US jurisdictions in the public feeds only; no claim of Compact-nation coverage.
@@ -42,8 +43,8 @@ function forecastCell(record,edition,region,kind){
  return cell(top.label,(partial?'≥ ':'')+short(total)+' est.'+(partial?' · partial':'')+coverage,(kind==='ero'?ERO_COLORS:WSSI_COLORS)[top.label]||'',partial);
 }
 function alertCell(alerts,status,region,family){
- if(!ok(status))return unknown('NWS alert source unavailable');
- const rows=alerts.filter(a=>classifyFamily(a)===family&&intersects(a.states,region));
+ if(!ok(status))return unknown(status==='stale'?'NWS alert inventory stale':'NWS alert source unavailable');
+ const rows=alerts.filter(a=>a.unit!=='VTEC warning'&&classifyFamily(a)===family&&intersects(a.states,region));
  const unique=[...new Map(rows.map(a=>[a.id,a])).values()];
  const rank=a=>alertStyle(a.title).priority;
  const top=unique.slice().sort((a,b)=>rank(a)-rank(b))[0];
@@ -52,19 +53,19 @@ function alertCell(alerts,status,region,family){
  return cell(number(unique.length),top.title+(partial?' · partial':''),alertStyle(top.title).color,partial);
 }
 function powerCell(p,region,now){
- if(!freshImpact(p,now,35)||p.states_status!=='current'||Date.parse(p.states_as_of)!==Date.parse(p.as_of)||(p.stale_after&&Date.parse(p.stale_after)<=now))return unknown('Current state outage data unavailable');
- const by=new Map((p.states||[]).filter(s=>integer(s.customers_out)).map(s=>[s.state,s]));
- const covered=region.states.filter(s=>by.has(s));
+ if(sectionStatus(p,'state',now).status!=='current')return unknown('Current state outage data unavailable');
+ const by=new Map();for(const state of p.states||[]){if(integer(state.customers_out))by.set(state.state,by.has(state.state)?null:state);}
+ const covered=region.states.filter(s=>by.get(s));
  if(!covered.length)return unknown('No reporting jurisdiction');
  const n=covered.reduce((sum,s)=>sum+by.get(s).customers_out,0);
  const partial=p.status==='partial'||covered.length!==region.states.length||covered.some(s=>!(by.get(s).customers_tracked>0||by.get(s).coverage_percent>0));
  if(!n&&partial)return unknown('Zero not verified · partial utility coverage');
- return cell(number(n),'Customers · '+covered.length+'/'+region.states.length+' areas'+(partial?' · partial':''),n>=100000?'#e65356':n>=10000?'#e88f40':n>0?'#cfb269':'',partial);
+ return cell(number(n),'Customers · '+covered.length+'/'+region.states.length+' areas · '+isoTime(p.states_as_of)+(partial?' · partial':''),n>=100000?'#e65356':n>=10000?'#e88f40':n>0?'#cfb269':'',partial);
 }
-function countImpact(source,rows,region,now,age,key,unit,color){
+function countImpact(source,rows,region,now,age,key,unit,color,limited=false){
  if(!freshImpact(source,now,age))return unknown('Source unavailable or stale');
  const items=tally(rows,region);
- const partial=source.status==='partial'||rows.some(r=>!r.state);
+ const partial=limited||source.status==='partial'||rows.some(r=>!r.state);
  const n=new Set(items.map(key).filter(Boolean)).size;
  return countCell(n,unit,color,partial);
 }
@@ -77,6 +78,9 @@ export function regionalModel(board,day=1,now=Date.now()){
  const wr=records.find(r=>r.group==='winter'&&['wssi-d1-3','wssi-all-d1-3'].includes(r.id)&&sameEdition(r,wi));
  const p=board?.impacts?.power,a=board?.impacts?.aviation,g=board?.impacts?.ground;
  const air=activeAirEvents(a,now),rivers=currentRivers(g?.rivers,now),ground=currentGroundReports(g?.reports,now);
+ const road=ground.filter(r=>r.categories?.includes('roadClosure'));
+ const riverLimited=Number.isInteger(g?.rivers?.availableCount)&&g.rivers.availableCount>(g.rivers.sites||[]).length;
+ const groundLimited=Number.isInteger(g?.reports?.availableCount)&&g.reports.availableCount>(g.reports.items||[]).length;
  return REGIONS.map(region=>{
   const flood=tally(rivers,region),top=flood.find(r=>r.category==='major')||flood.find(r=>r.category==='moderate')||flood[0];
   return {region,cells:{
@@ -85,20 +89,62 @@ export function regionalModel(board,day=1,now=Date.now()){
     wind:alertCell(alerts,status,region,'wind'),
     power:powerCell(p,region,now),
     aviation:countImpact(a,air,region,now,30,r=>r.airport,'Airports','#5fc8df'),
-    river:countImpact(g?.rivers,rivers,region,now,60,r=>r.id,'Flood gauges',gaugeColors[top?.category]||'#68c8bc'),
-    ground:countImpact(g?.reports,ground,region,now,60,r=>r.id,'Reports · 24 h','#d6a67c')
+    river:countImpact(g?.rivers,rivers,region,now,60,r=>r.id,'Flood gauges',gaugeColors[top?.category]||'#68c8bc',riverLimited),
+    ground:countImpact(g?.reports,ground,region,now,60,r=>r.id,'Reports · 24 h','#d6a67c',groundLimited),
+    road:countImpact(g?.reports,road,region,now,60,r=>r.id,'Closure reports','#d6a67c',groundLimited||!g?.reports?.supportedCategories?.includes('roadClosure'))
   }};
  });
 }
-const columns=[['ero','ERO'],['winter','WSSI D1–3'],['flood','Flood'],['severe','Severe'],['wind','Wind'],['power','Power'],['aviation','Aviation'],['river','River flood'],['ground','Ground']];
+const columns=[['ero','ERO'],['winter','WSSI D1–3'],['flood','Flood'],['severe','Severe'],['wind','Wind'],['power','Power'],['aviation','Aviation'],['river','River flood'],['road','Roads'],['ground','Ground']];
 const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n;};
+export function forecastExposureSeries(board,regionId='US',now=Date.now()){
+ const region=REGIONS.find(r=>r.id===regionId),records=exposureRecords(board,now);
+ return Array.from({length:5},(_,i)=>{
+  const day=i+1,edition=activeDay(board,day,now),record=records.find(r=>r.group==='ero'&&r.day===day&&sameEdition(r,edition));
+  const base={day,edition,regionId,amount:null,bands:[],partial:false};
+  if(!edition)return base;
+  if(edition.no_risk_area===true)return {...base,amount:0};
+  if(!record||!ok(record.status)||!Array.isArray(record.bands)||!record.bands.length)return base;
+  const bands=record.bands.map(b=>{
+    if(!ERO_COLORS[b.label])return null;
+    let amount=b.population;
+    if(region){
+      if(!Array.isArray(b.states)||!integer(b.population)||b.states.some(s=>!integer(s.population))||b.states.reduce((sum,s)=>sum+s.population,0)!==b.population)return null;
+      amount=b.states.filter(s=>region.states.includes(s.code)&&integer(s.population)).reduce((sum,s)=>sum+s.population,0);
+    }
+    return integer(amount)?{label:b.label,amount,color:ERO_COLORS[b.label]}:null;
+  });
+  if(bands.some(b=>!b))return base;
+  const amount=bands.reduce((sum,b)=>sum+b.amount,0),partial=record.status==='partial';
+  if(!region&&integer(record.population)&&record.population!==amount)return base;
+  return {...base,amount:amount||!partial?amount:null,bands,partial};
+ });
+}
+function renderEvolution(host,board,regionId,onSelect,day){
+ const values=forecastExposureSeries(board,regionId),peak=Math.max(1,...values.map(d=>d.amount||0));host.replaceChildren();
+ const region=REGIONS.find(r=>r.id===regionId);
+ for(const v of values){
+  const b=node('button',null,'exposure-day');b.type='button';b.dataset.day=String(v.day);b.setAttribute('aria-pressed',String(v.day===day));
+  b.append(node('span','Day '+v.day,'exposure-day-label'),node('strong',v.amount===null?'—':(v.partial?'≥ ':'')+short(v.amount)));
+  const track=node('span',null,'exposure-bar');track.setAttribute('aria-hidden','true');
+  for(const band of v.bands){const part=node('i');part.style.background=band.color;part.style.width=(100*band.amount/peak)+'%';track.append(part);}
+  b.append(track,node('small',v.amount===null?'Exposure unavailable':v.amount===0?'No matched residents':v.bands.filter(a=>a.amount>0).map(a=>a.label+' '+short(a.amount)).join(' · ')));
+  if(v.edition)b.append(node('small',isoTime(v.edition.valid_start,true)+' – '+isoTime(v.edition.valid_end,true)));
+  b.title='Day '+v.day+' · '+(v.amount===null?'Exposure unavailable':number(v.amount)+' estimated residents'+(v.partial?' · partial coverage':''))+' · CONUS';
+  b.onclick=()=>onSelect(region,'ero',v.day,{label:'ERO Day '+v.day,detail:b.title});host.append(b);
+ }
+}
 export function mountRegionalMatrix(host,onSelect){
  let board=null,day=1;
+ const selector=document.getElementById('exposure-region'),evolution=document.getElementById('regional-exposure-forecast');
+ for(const r of REGIONS){const option=node('option','Region '+r.id+' · '+r.name);option.value=r.id;selector.append(option);}
+ selector.onchange=()=>renderEvolution(evolution,board,selector.value,onSelect,day);
  function render(){
+  renderEvolution(evolution,board,selector.value,onSelect,day);
   const rows=regionalModel(board,day);
   const table=node('table',null,'regional-table');const head=node('thead');
   const group=node('tr');const regionHead=node('th','FEMA region');regionHead.rowSpan=2;regionHead.scope='col';group.append(regionHead);
-  for(const [label,span] of [['Forecast threats',2],['Active NWS alerts',3],['Observed infrastructure & ground impacts',4]]){
+  for(const [label,span] of [['Forecast threats',2],['Active NWS alerts',3],['Observed infrastructure & ground impacts',5]]){
    const h=node('th',label);h.colSpan=span;h.scope='colgroup';group.append(h);
   }
   const sub=node('tr');for(const [key,label] of columns){const h=node('th',key==='ero'?'ERO D'+day:label);h.scope='col';sub.append(h);}
@@ -110,7 +156,7 @@ export function mountRegionalMatrix(host,onSelect){
     const c=cells[key],td=node('td'),button=node('button',null,'matrix-cell');
     button.type='button';button.dataset.region=region.id;button.dataset.metric=key;button.dataset.partial=String(c.partial);if(c.color)button.style.setProperty('--matrix-signal',c.color);
     button.append(node('strong',c.label),node('small',c.detail));button.title=region.name+' · '+label+': '+c.label+' · '+c.detail;
-    button.setAttribute('aria-label',button.title);button.onclick=()=>onSelect(region,key,day,c);td.append(button);tr.append(td);
+    button.setAttribute('aria-label',button.title);button.onclick=()=>{selector.value=region.id;renderEvolution(evolution,board,region.id,onSelect,day);onSelect(region,key,day,c);};td.append(button);tr.append(td);
    }body.append(tr);
   }table.append(head,body);host.replaceChildren(table);
  }

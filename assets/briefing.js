@@ -1,6 +1,6 @@
 import {readRelease,recoverRelease} from './release.js?v=20261221';
-import {mountOverview} from './overview.js?v=20261221';
-import {mountRegionalMatrix,mountExtremes,renderFeaturedMessages} from './regional-briefing.js';
+import {mountOverview} from './overview.js?v=20261221-2';
+import {mountRegionalMatrix,mountExtremes,renderFeaturedMessages} from './regional-briefing.js?v=20261221-2';
 import {mountImpactStrip} from './impact-strip.js';
 import {mountFocusDesk} from './focus-desk.js?v=20261221';
 import {currentRadar} from './browser-radar.js';
@@ -136,8 +136,8 @@ function syncControls() {
     const aviation=product==='aviation';
     const weather=reports||(!ground&&!aviation&&product!=='power'&&$('show-reports').checked);
     $('report-marker-key').hidden=!weather&&!ground&&!aviation;
-    const gauges=ground&&groundSource!=='LSR';
-    $('marker-group-meaning').textContent=ground?({all:'4 nearby entries',NWPS:'4 nearby gauges',LSR:'4 nearby impact reports'})[groundSource]:aviation?'4 airport notices':'4 reports at this zoom';
+    const gauges=ground&&['all','NWPS'].includes(groundSource);
+    $('marker-group-meaning').textContent=ground?({all:'4 nearby entries',NWPS:'4 nearby gauges',LSR:'4 nearby impact reports',Road:'4 nearby closure reports'})[groundSource]:aviation?'4 airport notices':'4 reports at this zoom';
     $('marker-amount-control').hidden=!weather;
     $('marker-amount-key').hidden=!weather&&!gauges&&!aviation;
     $('marker-amount-example').textContent=gauges?'7 ft':aviation?'30 min':'2 in';
@@ -162,7 +162,7 @@ function syncControls() {
 }
 async function startMap() {
   try{
-    const {mountCommandMap,MAP_REGIONS}=await import('./command-map.js?v=20261221');
+    const {mountCommandMap,MAP_REGIONS}=await import('./command-map.js?v=20261221-2');
     if(MAP_REGIONS)$('region').innerHTML=Object.entries(MAP_REGIONS).map(([key,rec])=>option(key,rec.label||key)).join('');
     $('region').value='CONUS';
     map=mountCommandMap($('atlas'),{basemap:$('base-style').value,basemapControl:false,pointPanel:$('nearby-panel'),
@@ -266,15 +266,16 @@ $('overview-exposure-map')?.addEventListener('click',()=>{
   selectExposureFocus(board,selection);renderImpactDetails();showMap('exposure',true);
 });
 const regionalMatrix=mountRegionalMatrix($('regional-matrix'),(region,key,day,c)=>{
+  if(!region){showMap('ero'+day,true);$('region').value='CONUS';map?.region('CONUS');return;}
   if(key==='brief'){
     navigate('brief');$('brief-name').value='FEMA Region '+region.id+' · '+region.name+' weather briefing';
     $('brief-states').value=region.states.join(', ');$('brief-family').value='';$('brief-footprint').value='';$('brief-wfos').value='';
     $('brief-form').requestSubmit();return;
   }
   $('regional-detail').textContent='Region '+region.id+' · '+region.name+' · '+c.label+' · '+c.detail+(['II','IX','X'].includes(region.id)?' · Map centers on mainland; select territories, Alaska or Hawaiʻi separately.':'')+'.';
-  const products={ero:'ero'+day,winter:'winter',flood:'alerts',severe:'alerts',wind:'alerts',power:'power',aviation:'aviation',river:'ground',ground:'ground'};
+  const products={ero:'ero'+day,winter:'winter',flood:'alerts',severe:'alerts',wind:'alerts',power:'power',aviation:'aviation',river:'ground',road:'ground',ground:'ground'};
   if(key==='winter'&&[...$('winter-layer').options].some(o=>o.value==='wssi_d1_3'))$('winter-layer').value='wssi_d1_3';
-  if(key==='river'||key==='ground')groundSource=key==='river'?'NWPS':'LSR';
+  if(['river','road','ground'].includes(key))groundSource=key==='river'?'NWPS':key==='road'?'Road':'LSR';
   showMap(products[key],true,['flood','severe','wind'].includes(key)?key:'all');$('region').value=region.map;map?.region(region.map);
 });
 const extremes=mountExtremes($('overview-extremes'),focusReport);

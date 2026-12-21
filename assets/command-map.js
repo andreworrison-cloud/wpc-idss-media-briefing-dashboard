@@ -381,7 +381,7 @@ export function mountCommandMap(container,options={}) {
         issuedAt:e.updated_utc,period:period(e.start_utc,e.end_utc),noticeDetail:e.reason||e.scope,lines:[e.label,e.delay,e.reason||e.scope,period(e.start_utc,e.end_utc)].filter(Boolean),url:e.source_url||links.aviation}));
     }
     const g=board.impacts?.ground||{},out=[];
-    if(state.groundSource!=='LSR'){
+    if(['all','NWPS'].includes(state.groundSource)){
       for(const r of currentRivers(g.rivers,now)){
         const name=r.name||r.location||r.id||r.lid||'River gauge',place=r.state&&!name.endsWith(' '+r.state)?name+', '+r.state:name;
         const value=r.value==null?'':[r.value,r.unit].filter(v=>v!=null).join(' '),measure=r.category+' flooding';
@@ -392,14 +392,15 @@ export function mountCommandMap(container,options={}) {
     }
     if(state.groundSource!=='NWPS'){
       for(const r of currentGroundReports(g.reports,now)){
+        if(state.groundSource==='Road'&&!r.categories?.includes('roadClosure'))continue;
         const place=[r.location,r.location===r.state?'':r.state].filter(Boolean).join(', '),measure=(r.categories||[]).map(c=>impactNames[c]||c).join(', ');
         out.push({id:r.id,cat:'impact',source:'LSR',color:POINT_COLORS.impact,lat:r.latitude,lon:r.longitude,
           title:place,place,measure,hazard:r.hazard,office:r.office,county:r.county,observedAt:r.observedAt,issuedAt:r.reportedAt,
           lines:[measure,'Observed '+utc(r.observedAt),'Local Storm Report'+(r.office?' · '+r.office:'')],url:r.url});
       }
-      items.push(key('Ground impact report',POINT_COLORS.impact,'impact'));
+      items.push(key(state.groundSource==='Road'?'Road closure report':'Ground impact report',POINT_COLORS.impact,'impact'));
     }
-    notes.push(state.groundSource==='NWPS'?'NWPS flood-stage gauge readings.':state.groundSource==='LSR'?'Preliminary NWS ground-impact reports.':'NWPS flood-stage observations and preliminary local impact reports.');
+    notes.push(state.groundSource==='NWPS'?'NWPS flood-stage gauge readings.':state.groundSource==='Road'?'NWS reports mentioning road closures (not a live DOT closure inventory).':state.groundSource==='LSR'?'Preliminary NWS ground-impact reports.':'NWPS flood-stage observations and preliminary local impact reports.');
     return out;
   }
   function briefingSelection(){
