@@ -158,3 +158,7 @@ html[data-presentation=true] #presentation-toggle{outline:2px solid var(--action
 .outage-change[data-direction=down] strong{color:#75c9b1;}
 :root[data-theme=light] .outage-change[data-direction=down] strong{color:#087c66;}
 :root[data-theme=light] .outage-change[data-direction=up] strong{color:#af4a11;}
+
+/* Legacy phone ordering targeted cards inside the former nested overview.
+   The new top-level flex layout must keep its actual document order. */
+@media(max-width:760px){#board-view > *{order:0;min-width:0;}}

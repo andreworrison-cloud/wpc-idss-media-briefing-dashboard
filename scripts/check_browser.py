@@ -297,7 +297,7 @@ def check(url):
         select('region','CONUS')
         js("window.scrollTo({top:0,behavior:'instant'})")
         wait("window.scrollY<=1 && document.querySelector('#atlas').getBoundingClientRect().top>0", 'Phone shows the map below the headline')
-        assert on_screen('#impact-strip') and on_screen('#forecast-previews'), ('Opening phone view shows impact measures and forecast evolution',js("return {y:scrollY,h:innerHeight,kpi:document.querySelector('#impact-strip').getBoundingClientRect().top,forecast:document.querySelector('#forecast-previews').getBoundingClientRect().top}"))
+        assert js("return getComputedStyle(document.querySelector('.ero-deck')).order==='0'") and on_screen('#impact-strip') and on_screen('#forecast-previews'), ('Opening phone view shows impact measures and forecast evolution',js("return {y:scrollY,h:innerHeight,kpi:document.querySelector('#impact-strip').getBoundingClientRect().top,forecast:document.querySelector('#forecast-previews').getBoundingClientRect().top}"))
         js("document.querySelector('#atlas').scrollIntoView({block:'center'})")
         assert on_screen('#atlas'), 'Interactive map is visible on a phone after scrolling'
         snap('briefing-phone')
