@@ -476,7 +476,7 @@ function render() {
   renderImpactDetails();showImpact(currentImpact);
   reports.update(board.weather?.observations);updateMap(true);renderPriorities();renderMessages();renderSources();renderCatalog();chooseBrief();renderBrief();
   const t=board.recovery?.collectorRevision||board.revision||board.captured_at;
-  const stale=Date.now()-Date.parse(t)>30*60000;
+  const stale=Date.now()-Date.parse(t)>20*60000;
   $('sync-status').textContent=board.recovery?.collectorRevision?'Live sources checked '+time(t)+' · Full edition '+time(board.recovery.publicationRevision):(stale?'Saved edition · ':'Collection · ')+time(t);
 }
 

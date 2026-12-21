@@ -7,7 +7,7 @@ import shutil
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPException
 from pathlib import Path
 from urllib.error import URLError
@@ -198,6 +198,53 @@ def snapshots():
             time.sleep(5 * (attempt + 1))
 
 
+# On an explicitly requested viewer deployment only, a collector interruption
+# must not prevent publishing tested code. Reuse the exact last reviewed public
+# bytes; never advance a data timestamp or move the current-data pointer.
+CURRENT_RELEASE = 'https://raw.githubusercontent.com/andreworrison-cloud/wpc-idss-media-briefing-dashboard/idss-public-current/'
+
+
+def read_reviewed_release_file(name, query=''):
+    if name not in {'release.json', 'board.json', 'handoff.json'}:
+        raise ValueError('Unexpected reviewed release file')
+    request = Request(CURRENT_RELEASE + name + query, headers={
+        'User-Agent': 'WPC-IDSS-Viewer-Fallback/1.0', 'Cache-Control': 'no-cache'})
+    with build_opener(FixedOrigin()).open(request, timeout=25) as response:
+        if response.status != 200:
+            raise ValueError('Reviewed release response unavailable')
+        data = response.read(32_000_001)
+    if len(data) > 32_000_000:
+        raise ValueError('Reviewed release exceeds data budget')
+    return data
+
+
+def reviewed_viewer_backup(now, reader=read_reviewed_release_file):
+    manifest = reader('release.json', '?probe=' + str(time.time_ns()))
+    if len(manifest) > 1024:
+        raise ValueError('Invalid reviewed manifest size')
+    hashes = json.loads(manifest)
+    if not isinstance(hashes,dict) or set(hashes) != {'board','handoff'} or any(
+        not isinstance(value,str) or not re.fullmatch(r'[a-f0-9]{64}', value) for value in hashes.values()):
+        raise ValueError('Invalid reviewed manifest')
+    contents = {}
+    for name, digest in hashes.items():
+        raw = reader(name + '.json', '?v=' + digest)
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError('Reviewed documents changed during backup')
+        contents[name] = raw
+    board, handoff = (json.loads(contents[name]) for name in ('board','handoff'))
+    if (board.get('schema') != 1 or stamp(board['revision']) != stamp(board['captured_at']) or
+        stamp(board['revision']) > now + timedelta(minutes=2) or
+        any(set(board.get(k, {})) != SOURCES for k in ('sources','health','attempts')) or
+        set(board.get('impacts', {})) != {'aviation','power','ground','exposure'} or
+        set(board.get('weather', {})) != {'radar','mpd','winter','observations'} or
+        not isinstance(handoff,dict) or set(handoff) != {'edition'}):
+        raise ValueError('Invalid reviewed backup inventory')
+    review_fields(board, IMPACT_HOSTS, hydro=True)
+    review_fields(handoff)
+    return board, handoff, contents, hashlib.sha256(manifest).hexdigest()
+
+
 def package_radar_frame(radar, radar_images, assets):
     """Publish only the actual, already verified bytes associated with this exact source edition."""
     if not radar or radar.get('status') != 'current':
@@ -219,18 +266,30 @@ def publish():
     from weather_layers import collect_weather
     from weather_exposure import add_weather_exposure
     from winter_layers import prepare_wssi_display
-    board, handoff = snapshots()
-    now = datetime.now(timezone.utc)
+    backup = None
     radar_images = {}
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        impacts = pool.submit(collect_impacts, board, lambda data: review_fields(data, IMPACT_HOSTS), now)
-        layers = pool.submit(collect_weather, board, lambda data: review_fields(data, WEATHER_HOSTS, hydro=True), now, radar_images=radar_images)
-        board['impacts'] = impacts.result()
-        board['weather'] = layers.result()
-    board['impacts']['aviation'] = recover_public_aviation(board['impacts']['aviation'], datetime.now(timezone.utc))
-    add_weather_exposure(board, datetime.now(timezone.utc))
-    prepare_wssi_display(board, datetime.now(timezone.utc))
-    board['published_at'] = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00','Z')
+    try:
+        board, handoff = snapshots()
+    except (URLError, OSError, ValueError, KeyError, TypeError):
+        if os.environ.get('IDSS_ALLOW_REVIEWED_VIEWER_FALLBACK') != 'true' or os.environ.get('IDSS_DATA_ONLY') == 'true':
+            raise
+        board, handoff, backup, manifest_sha = reviewed_viewer_backup(datetime.now(timezone.utc))
+        print('Viewer-only release: collector unavailable. Keeping exact reviewed data revision ' + board['revision'], flush=True)
+        if os.environ.get('GITHUB_OUTPUT'):
+            with open(os.environ['GITHUB_OUTPUT'],'a') as output:
+                print('viewer_fallback=true', file=output)
+                print('release_sha=' + manifest_sha, file=output)
+    if backup is None:
+        now = datetime.now(timezone.utc)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            impacts = pool.submit(collect_impacts, board, lambda data: review_fields(data, IMPACT_HOSTS), now)
+            layers = pool.submit(collect_weather, board, lambda data: review_fields(data, WEATHER_HOSTS, hydro=True), now, radar_images=radar_images)
+            board['impacts'] = impacts.result()
+            board['weather'] = layers.result()
+        board['impacts']['aviation'] = recover_public_aviation(board['impacts']['aviation'], datetime.now(timezone.utc))
+        add_weather_exposure(board, datetime.now(timezone.utc))
+        prepare_wssi_display(board, datetime.now(timezone.utc))
+        board['published_at'] = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00','Z')
     # Publish only the explicitly listed viewer files and approved snapshot documents.
     # Actions uploads the completed directory only after this script exits successfully.
     with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
@@ -245,7 +304,11 @@ def publish():
             build_center_index(output / 'assets' / GENERATED_CENTER_INDEX)
             package_radar_frame(board['weather'].get('radar'), radar_images, output / 'assets')
         for name, document in [('board', board), ('handoff', handoff)]:
-            (output / 'data' / f'{name}.json').write_text(json.dumps(document, ensure_ascii=False, separators=(',', ':'), allow_nan=False), encoding='utf-8')
+            path = output / 'data' / f'{name}.json'
+            if backup is not None:
+                path.write_bytes(backup[name])
+            else:
+                path.write_text(json.dumps(document, ensure_ascii=False, separators=(',', ':'), allow_nan=False), encoding='utf-8')
         destination = ROOT / '_site'
         if destination.exists():
             shutil.rmtree(destination)

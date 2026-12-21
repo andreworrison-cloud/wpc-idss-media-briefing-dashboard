@@ -1,4 +1,6 @@
 import copy
+import hashlib
+import json
 from datetime import timedelta
 from html.parser import HTMLParser
 from pathlib import Path
@@ -6,7 +8,7 @@ import re
 import unittest
 from urllib.parse import urljoin, urlsplit
 
-from scripts.publish import ASSETS, GENERATED_CENTER_INDEX, SOURCES, qualify, recover_public_aviation, stamp
+from scripts.publish import ASSETS, GENERATED_CENTER_INDEX, SOURCES, qualify, recover_public_aviation, reviewed_viewer_backup, stamp
 
 ROOT = Path(__file__).resolve().parents[1]
 WHEN = '2026-11-24T21:51:51.965Z'
@@ -48,6 +50,22 @@ class PagesTests(unittest.TestCase):
         self.assertEqual(out['health']['winter']['status'], 'partial')
         self.assertEqual(out['revision'], WHEN)
         self.assertIsNone(shift['edition'])
+
+    def test_viewer_backup_preserves_exact_reviewed_bytes_and_dates(self):
+        status, board, handoff = snapshot()
+        board['impacts'] = {k:{'status':'unavailable'} for k in ('aviation','power','ground','exposure')}
+        board['weather'] = {k:{'status':'unavailable'} for k in ('radar','mpd','winter','observations')}
+        board['published_at'] = WHEN
+        raw = {'board.json':json.dumps(board).encode(), 'handoff.json':json.dumps(handoff).encode()}
+        raw['release.json'] = json.dumps({name[:-5]:hashlib.sha256(data).hexdigest() for name,data in raw.items()}).encode()
+        out, shift, contents, manifest = reviewed_viewer_backup(stamp(WHEN)+timedelta(hours=1), lambda name,query:raw[name])
+        self.assertEqual(out['published_at'],WHEN)
+        self.assertEqual(contents['board'],raw['board.json'])
+        self.assertEqual(contents['handoff'],raw['handoff.json'])
+        self.assertEqual(manifest,hashlib.sha256(raw['release.json']).hexdigest())
+        raw['board.json'] += b' '
+        with self.assertRaises(ValueError):
+            reviewed_viewer_backup(stamp(WHEN), lambda name,query:raw[name])
 
     def test_stale_bootstrap_and_regressing_revisions_do_not_publish(self):
         status, board, handoff = snapshot()
@@ -134,3 +152,4 @@ class PagesTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+

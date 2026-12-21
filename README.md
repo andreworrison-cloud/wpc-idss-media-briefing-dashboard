@@ -40,3 +40,5 @@ The IDSS workflow accesses published Hydro assets and NOAA endpoints read-only. 
 
 With Python 3.12, install `scripts/exposure-requirements.txt`, then run `PYTHONPATH=scripts python -m unittest discover -s tests`, `node --test tests/*.test.mjs`, and `python scripts/publish.py`. Serve the verified release with `python -m http.server 8000 --directory _site`.
 
+
+A viewer deployment may use the last checksum-verified public board and handoff if the collector is unavailable. This never advances data timestamps or updates the public data pointer; data-only scheduled updates still require a recent collector revision.

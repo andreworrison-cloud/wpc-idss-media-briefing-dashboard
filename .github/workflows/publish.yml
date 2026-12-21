@@ -18,7 +18,7 @@ jobs:
   build:
     outputs:
       revision: ${{ steps.snapshot.outputs.revision }}
-      release_sha: ${{ steps.current.outputs.release_sha }}
+      release_sha: ${{ steps.current.outputs.release_sha || steps.snapshot.outputs.release_sha }}
       pages_artifact: ${{ steps.snapshot.outputs.pages_artifact }}
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -58,6 +58,7 @@ jobs:
         env:
           IDSS_WSSI_CACHE_DIR: ${{ runner.temp }}/idss-wssi
           IDSS_DATA_ONLY: ${{ github.event_name == 'workflow_dispatch' && !inputs.run_browser_checks }}
+          IDSS_ALLOW_REVIEWED_VIEWER_FALLBACK: ${{ github.event_name == 'push' || inputs.run_browser_checks }}
         run: |
           python3 scripts/publish.py
           echo "pages_artifact=idss-pages-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
@@ -81,6 +82,7 @@ jobs:
           path: ${{ runner.temp }}/idss-wssi/all-bands-population.json
           key: idss-all-bands-census-v1-${{ steps.snapshot.outputs.full_wssi_key }}
       - name: Publish the reviewed current-data pointer in this repo
+        if: steps.snapshot.outputs.viewer_fallback != 'true'
         id: current
         env:
           IDSS_PUBLICATION_TOKEN: ${{ github.token }}
@@ -158,3 +160,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/clean_publication.py
+
