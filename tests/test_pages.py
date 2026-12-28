@@ -1,14 +1,15 @@
 import copy
 import hashlib
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
+from unittest.mock import patch
 from html.parser import HTMLParser
 from pathlib import Path
 import re
 import unittest
 from urllib.parse import urljoin, urlsplit
 
-from scripts.publish import ASSETS, GENERATED_CENTER_INDEX, SOURCES, qualify, recover_public_aviation, reviewed_viewer_backup, stamp
+from scripts.publish import ASSETS, GENERATED_CENTER_INDEX, SOURCES, qualify, recover_public_aviation, reviewed_viewer_backup, snapshots, stamp
 
 ROOT = Path(__file__).resolve().parents[1]
 WHEN = '2026-11-24T21:51:51.965Z'
@@ -43,6 +44,33 @@ class PagesTests(unittest.TestCase):
                 invalid['aviation'][field] = value
                 self.assertIs(recover_public_aviation(primary, stamp(WHEN), lambda route: invalid), primary)
 
+    def test_refresh_boundary_crosses_collector_due_time_and_rechecks(self):
+        status, board, handoff = snapshot()
+        now=stamp(WHEN)+timedelta(seconds=590)
+        later=(stamp(WHEN)+timedelta(seconds=604)).isoformat().replace('+00:00','Z')
+        fresh_status={**status,'revision':later}
+        fresh_board={**board,'revision':later,'captured_at':later}
+        with patch('scripts.publish.datetime',wraps=datetime) as clock, \
+             patch('scripts.publish.read_public',side_effect=[status,fresh_status,fresh_board,handoff]) as reader, \
+             patch('scripts.publish.time.sleep') as sleep:
+            clock.now.return_value=now
+            out,_=snapshots()
+        self.assertEqual(out['revision'],later)
+        self.assertEqual([c.args[0] for c in reader.call_args_list],['status','status','board','handoff'])
+        sleep.assert_called_once_with(14)
+
+    def test_boundary_retains_explicit_source_time_when_collector_has_not_advanced(self):
+        status, board, handoff = snapshot()
+        now=stamp(WHEN)+timedelta(seconds=605)
+        with patch('scripts.publish.datetime',wraps=datetime) as clock, \
+             patch('scripts.publish.read_public',side_effect=[status,status,board,handoff]), \
+             patch('scripts.publish.time.sleep') as sleep:
+            clock.now.return_value=now
+            out,_=snapshots()
+        self.assertEqual(out['revision'],WHEN)
+        self.assertEqual(out['health']['ero']['retrieved_at'],WHEN)
+        sleep.assert_not_called()
+
     def test_current_snapshot_and_explicit_partial_coverage_are_retained(self):
         status, board, handoff = snapshot()
         board['health']['winter']['status'] = 'partial'
@@ -66,6 +94,33 @@ class PagesTests(unittest.TestCase):
         raw['board.json'] += b' '
         with self.assertRaises(ValueError):
             reviewed_viewer_backup(stamp(WHEN), lambda name,query:raw[name])
+
+    def test_unified_fallback_requires_fresh_atomic_transport(self):
+        status, board, handoff = snapshot()
+        board['impacts'] = {k:{'status':'unavailable'} for k in ('aviation','power','ground','exposure')}
+        board['weather'] = {k:{'status':'unavailable'} for k in ('radar','mpd','winter','observations')}
+        board['published_at'] = WHEN
+        raw = {'board.json':json.dumps(board).encode(), 'handoff.json':json.dumps(handoff).encode()}
+        def update_manifest():
+            raw['release.json'] = json.dumps({n[:-5]:hashlib.sha256(v).hexdigest() for n,v in raw.items() if n!='release.json'}).encode()
+        update_manifest()
+        with self.assertRaisesRegex(ValueError, 'Invalid reviewed manifest'):
+            reviewed_viewer_backup(stamp(WHEN),lambda n,q:raw[n],require_transport=True)
+        bundle = json.dumps({'schema':'wpc-idss-transport-v1','generatedAt':WHEN,'feeds':{}}).encode()
+        header = {'schema':'wpc-idss-transport-release-v1','generatedAt':WHEN,'bytes':len(bundle),'sha256':hashlib.sha256(bundle).hexdigest()}
+        raw['transport.json'] = bundle
+        raw['transport-release.json'] = json.dumps(header).encode()
+        update_manifest()
+        out,shift,contents,manifest = reviewed_viewer_backup(stamp(WHEN),lambda n,q:raw[n],require_transport=True)
+        self.assertEqual(set(contents),{'board','handoff','transport','transport-release'})
+        self.assertEqual(out['published_at'],WHEN)
+        with self.assertRaisesRegex(ValueError,'stale'):
+            reviewed_viewer_backup(stamp(WHEN)+timedelta(minutes=23),lambda n,q:raw[n],require_transport=True)
+        header['bytes'] += 1
+        raw['transport-release.json'] = json.dumps(header).encode()
+        update_manifest()
+        with self.assertRaisesRegex(ValueError,'Invalid transportation'):
+            reviewed_viewer_backup(stamp(WHEN),lambda n,q:raw[n],require_transport=True)
 
     def test_stale_bootstrap_and_regressing_revisions_do_not_publish(self):
         status, board, handoff = snapshot()
@@ -120,8 +175,14 @@ class PagesTests(unittest.TestCase):
                     if key in ('src', 'href') and value and not value.startswith(('#','https:')):
                         self.links.append(value)
         parser = References(); parser.feed((ROOT/'index.html').read_text())
-        self.assertGreaterEqual(len(parser.links), 4)
         refs = [('index.html', url) for url in parser.links]
+        # The unified viewer embeds its styles and topography; its lazy modules
+        # and their static module dependencies must still resolve below Pages.
+        for url in re.findall(r"""import\(['"]([^'"]+)['"]\)""", (ROOT/'index.html').read_text()):
+            if url.startswith('./live/'): refs.append(('index.html',url))
+        for js in (ROOT/'live').glob('*.js'):
+            refs += [('live/'+js.name, url) for url in re.findall(r"from ['\"]([^'\"]+)['\"]", js.read_text())]
+        self.assertGreaterEqual(len(refs), 4)
         for stylesheet in (ROOT/'assets').rglob('*.css'):
             for raw in re.findall(r'url\(([^)]+)\)', stylesheet.read_text()):
                 target = raw.strip(chr(39) + chr(34))

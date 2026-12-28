@@ -364,9 +364,13 @@ def _ero(board, now, centers, health):
             state = "stale" if d.get("status") == "stale" else "unavailable"
         elif min(end, fresh_until) <= now:
             state = "stale"
+        elif n in (4,5) and d.get("verification") == "direct-wpc-review" and _dt(d.get("verified_at")) and timedelta(0) <= now-_dt(d["verified_at"]) <= timedelta(minutes=22):
+            state = "current"
         elif module_state == "partial":
             # Each ERO day has independently verified issue, validity, categories and geometry.
             state = "current"
+        independent = n in (4,5) and d.get("verification") == "direct-wpc-review" and _dt(d.get("verified_at")) and timedelta(0) <= now-_dt(d["verified_at"]) <= timedelta(minutes=22)
+        edition_expires = _iso(_dt(d["verified_at"])+timedelta(minutes=22)) if independent else expires
         feat = d.get("features")
         c = Coverage()
         if state in AVAILABLE:
@@ -384,7 +388,7 @@ def _ero(board, now, centers, health):
             "as_of": d.get("retrieved_at") or observed,
             "valid_start": d.get("valid_start"),
             "valid_end": d.get("valid_end"),
-            "fresh_until": _ends(expires, d.get("fresh_until"), d.get("valid_end")),
+            "fresh_until": _ends(edition_expires, d.get("fresh_until"), d.get("valid_end")),
             "source_url": d.get("source_url"),
             "feature_indices": list(range(len(feat or []))),
         }

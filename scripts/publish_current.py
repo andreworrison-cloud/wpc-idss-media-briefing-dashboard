@@ -11,11 +11,13 @@ REF = 'refs/heads/idss-public-current'
 MARKER = 'Generated IDSS public data only, version 1\n'
 PREVIOUS_FILES = {'board.json', 'handoff.json', 'idss-publication.txt'}
 FILES = PREVIOUS_FILES | {'release.json'}
+TRANSPORT_FILES = {'transport.json', 'transport-release.json'}
+NEW_FILES = FILES | TRANSPORT_FILES
 
 
 def release_manifest(contents):
     return json.dumps({name:hashlib.sha256(contents[name + '.json']).hexdigest()
-                       for name in ('board', 'handoff')}, sort_keys=True).encode()
+                       for name in ('board', 'handoff', 'transport', 'transport-release') if name + '.json' in contents}, sort_keys=True).encode()
 
 
 def publish():
@@ -38,11 +40,14 @@ def publish():
         git('fetch','--no-tags','--depth=1',remote,REF)
         if git('rev-parse','FETCH_HEAD') != previous:
             raise RuntimeError('The data pointer advanced during publication')
-        if (set(git('ls-tree','--name-only',previous).splitlines()) not in (PREVIOUS_FILES, FILES) or
+        if (set(git('ls-tree','--name-only',previous).splitlines()) not in (PREVIOUS_FILES, FILES, NEW_FILES) or
                 git('show',previous+':idss-publication.txt') != MARKER.strip() or
                 git('show','-s','--format=%ae',previous) != env['GIT_AUTHOR_EMAIL']):
             raise ValueError('The destination contains user-managed content')
-    contents = {name:(Path('_site/data')/name).read_bytes() for name in ('board.json','handoff.json')}
+    contents = {name:(Path('_site/data')/name).read_bytes() for name in ('board.json','handoff.json', *sorted(TRANSPORT_FILES))}
+    transport = json.loads(contents['transport-release.json'])
+    if transport.get('schema') != 'wpc-idss-transport-release-v1' or transport.get('sha256') != hashlib.sha256(contents['transport.json']).hexdigest() or transport.get('bytes') != len(contents['transport.json']):
+        raise ValueError('Transport sidecar integrity check failed')
     manifest = release_manifest(contents)
     contents['release.json'] = manifest
     if os.environ.get('GITHUB_OUTPUT'):

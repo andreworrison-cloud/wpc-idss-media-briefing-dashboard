@@ -188,6 +188,22 @@ def snapshots():
         try:
             # Status waits for due inputs. Read the board and handoff after that collection.
             status = read_public('status')
+            # Cron and the collector have independent ten-minute clocks.
+            # A request just before the collector is due can return a valid
+            # but nearly ten-minute-old edition. Cross that boundary once,
+            # and recheck rather than unnecessarily miss the entire cycle.
+            age = (datetime.now(timezone.utc) - stamp(status['revision'])).total_seconds()
+            if 570 <= age <= 1200:
+                delay = max(0, min(35, 604-age))
+                if delay:
+                    print(f'Collector refresh boundary in {delay:.1f}s; rechecking before publication.', flush=True)
+                    time.sleep(delay)
+                candidate = read_public('status')
+                if stamp(candidate['revision']) < stamp(status['revision']):
+                    raise ValueError('Collector status regressed during recheck')
+                if stamp(candidate['revision']) == stamp(status['revision']):
+                    print('Collector did not advance at the refresh boundary; source timestamps and validity remain unchanged.', flush=True)
+                status = candidate
             board = read_public('board')
             handoff = read_public('handoff')
             return qualify(status, board, handoff, datetime.now(timezone.utc))
@@ -205,7 +221,7 @@ CURRENT_RELEASE = 'https://raw.githubusercontent.com/andreworrison-cloud/wpc-ids
 
 
 def read_reviewed_release_file(name, query=''):
-    if name not in {'release.json', 'board.json', 'handoff.json'}:
+    if name not in {'release.json', 'board.json', 'handoff.json', 'transport.json', 'transport-release.json'}:
         raise ValueError('Unexpected reviewed release file')
     request = Request(CURRENT_RELEASE + name + query, headers={
         'User-Agent': 'WPC-IDSS-Viewer-Fallback/1.0', 'Cache-Control': 'no-cache'})
@@ -218,12 +234,28 @@ def read_reviewed_release_file(name, query=''):
     return data
 
 
-def reviewed_viewer_backup(now, reader=read_reviewed_release_file):
+def validate_transport_release(header, bundle, digest, size, now):
+    if (not isinstance(header,dict) or not isinstance(bundle,dict) or
+        header.get('schema') != 'wpc-idss-transport-release-v1' or
+        bundle.get('schema') != 'wpc-idss-transport-v1' or
+        header.get('sha256') != digest or header.get('bytes') != size or
+        not 0 < size <= 16*1024*1024 or
+        bundle.get('generatedAt') != header.get('generatedAt') or
+        not isinstance(bundle.get('feeds'),dict)):
+        raise ValueError('Invalid transportation sidecar')
+    generated = stamp(header.get('generatedAt'))
+    if not now-timedelta(minutes=22) <= generated <= now+timedelta(minutes=2):
+        raise ValueError('Transportation sidecar stale or future-dated')
+
+
+def reviewed_viewer_backup(now, reader=read_reviewed_release_file, require_transport=False):
     manifest = reader('release.json', '?probe=' + str(time.time_ns()))
     if len(manifest) > 1024:
         raise ValueError('Invalid reviewed manifest size')
     hashes = json.loads(manifest)
-    if not isinstance(hashes,dict) or set(hashes) != {'board','handoff'} or any(
+    allowed = {'board','handoff','transport','transport-release'}
+    inventories = [allowed] if require_transport else [allowed, {'board','handoff'}]
+    if not isinstance(hashes,dict) or set(hashes) not in inventories or any(
         not isinstance(value,str) or not re.fullmatch(r'[a-f0-9]{64}', value) for value in hashes.values()):
         raise ValueError('Invalid reviewed manifest')
     contents = {}
@@ -232,6 +264,9 @@ def reviewed_viewer_backup(now, reader=read_reviewed_release_file):
         if hashlib.sha256(raw).hexdigest() != digest:
             raise ValueError('Reviewed documents changed during backup')
         contents[name] = raw
+    if 'transport' in contents:
+        header, bundle = (json.loads(contents[name]) for name in ('transport-release','transport'))
+        validate_transport_release(header, bundle, hashes['transport'], len(contents['transport']), now)
     board, handoff = (json.loads(contents[name]) for name in ('board','handoff'))
     if (board.get('schema') != 1 or stamp(board['revision']) != stamp(board['captured_at']) or
         stamp(board['revision']) > now + timedelta(minutes=2) or
@@ -240,6 +275,9 @@ def reviewed_viewer_backup(now, reader=read_reviewed_release_file):
         set(board.get('weather', {})) != {'radar','mpd','winter','observations'} or
         not isinstance(handoff,dict) or set(handoff) != {'edition'}):
         raise ValueError('Invalid reviewed backup inventory')
+    if require_transport and (now-stamp(board['revision']) > timedelta(minutes=25) or
+                              not board.get('published_at') or now-stamp(board['published_at']) > timedelta(minutes=25) or stamp(board['published_at']) > now+timedelta(minutes=2)):
+        raise ValueError('Reviewed board is stale or invalid')
     review_fields(board, IMPACT_HOSTS, hydro=True)
     review_fields(handoff)
     return board, handoff, contents, hashlib.sha256(manifest).hexdigest()
@@ -273,7 +311,7 @@ def publish():
     except (URLError, OSError, ValueError, KeyError, TypeError):
         if os.environ.get('IDSS_ALLOW_REVIEWED_VIEWER_FALLBACK') != 'true' or os.environ.get('IDSS_DATA_ONLY') == 'true':
             raise
-        board, handoff, backup, manifest_sha = reviewed_viewer_backup(datetime.now(timezone.utc))
+        board, handoff, backup, manifest_sha = reviewed_viewer_backup(datetime.now(timezone.utc), require_transport=True)
         print('Viewer-only release: collector unavailable. Keeping exact reviewed data revision ' + board['revision'], flush=True)
         if os.environ.get('GITHUB_OUTPUT'):
             with open(os.environ['GITHUB_OUTPUT'],'a') as output:
@@ -281,6 +319,14 @@ def publish():
                 print('release_sha=' + manifest_sha, file=output)
     if backup is None:
         now = datetime.now(timezone.utc)
+        import subprocess
+        try:
+            result=subprocess.run(['node',str(ROOT/'scripts/refresh_ero_medium.mjs')],input=json.dumps(board),text=True,stdout=subprocess.PIPE,check=True,timeout=30)
+            candidate=json.loads(result.stdout)
+            review_fields(candidate)
+            board=candidate
+        except (OSError,ValueError,subprocess.SubprocessError):
+            print('Independent D4/D5 check unavailable; retaining qualified collector edition only.',flush=True)
         with ThreadPoolExecutor(max_workers=2) as pool:
             impacts = pool.submit(collect_impacts, board, lambda data: review_fields(data, IMPACT_HOSTS), now)
             layers = pool.submit(collect_weather, board, lambda data: review_fields(data, WEATHER_HOSTS, hydro=True), now, radar_images=radar_images)
@@ -297,6 +343,7 @@ def publish():
         (output / 'data').mkdir(parents=True)
         if os.environ.get('IDSS_DATA_ONLY') != 'true':
             shutil.copyfile(ROOT / 'index.html', output / 'index.html')
+            shutil.copytree(ROOT / 'live', output / 'live')
             for name in ASSETS:
                 dest = output / 'assets' / name
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -309,6 +356,9 @@ def publish():
                 path.write_bytes(backup[name])
             else:
                 path.write_text(json.dumps(document, ensure_ascii=False, separators=(',', ':'), allow_nan=False), encoding='utf-8')
+        if backup is not None:
+            for name in ('transport','transport-release'):
+                (output / 'data' / f'{name}.json').write_bytes(backup[name])
         destination = ROOT / '_site'
         if destination.exists():
             shutil.rmtree(destination)

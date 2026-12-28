@@ -1,342 +1,313 @@
-"""Exercise the public map, observations, briefing and phone layout in Chrome."""
+"""Release-bound integration checks for the unified Operations / Media / Regional IDSS viewer.
+Run on the approved GitHub runner only. No writes to the public data branch.
+"""
 import base64
+import hashlib
 import json
 import os
 import shutil
 import socket
 import subprocess
+import tempfile
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+
+from scripts.verify_pages import CURRENT, read
+
+KEYS = {'board', 'handoff', 'transport', 'transport-release'}
+MODES = ['alerts','radar','mpd','ero','winter','heat','extended','reports','pns','river','power','air','roads']
+COLS = ['ero','winter','heat','flood','severe','wind','power','aviation','river','road','ground','pns']
+ELEMENT = 'element-6066-11e4-a52e-4f735466cecf'
 
 
-def check(url):
+def expected_manifest(release_sha):
+    """Bind to the exact intended release, not whatever edition the browser happens to encounter."""
+    for _ in range(8):
+        raw = read(CURRENT + 'release.json?browser=' + str(time.time_ns()))
+        if hashlib.sha256(raw).hexdigest() == release_sha:
+            hashes = json.loads(raw)
+            if set(hashes) != KEYS:
+                raise ValueError('Browser check requires the complete four-document release')
+            return hashes
+        time.sleep(5)
+    raise ValueError('The intended manifest is no longer available')
+
+
+def ero_expectations(board, now=None):
+    """Match the viewer's time qualification, including retained ERO inputs."""
+    now = now or datetime.now(timezone.utc)
+    def epoch(v):
+        try: return datetime.fromisoformat(v.replace('Z','+00:00')).timestamp()
+        except (AttributeError,ValueError,TypeError): return float('-inf')
+    t=now.timestamp()
+    source=board['sources']['ero']
+    health=board.get('health',{}).get('ero',{})
+    first=source['days'][0] if source['days'] else {}
+    retrieved=epoch(health.get('retrieved_at') or source.get('retrieved_at') or first.get('retrieved_at'))
+    qualified=(health.get('status') in ('ok','partial') and
+               not board.get('attempts',{}).get('ero',{}).get('retained') and t-retrieved<=90*60)
+    result = {}
+    for day in source['days']:
+        direct=day.get('verification')=='direct-wpc-review' and 0<=t-epoch(day.get('verified_at'))<=22*60
+        current=(day.get('status')=='current' and epoch(day.get('fresh_until'))>t and epoch(day.get('valid_end'))>t and (qualified or direct))
+        result[str(day['day'])] = ('none' if day.get('no_risk_area') else 'current') if current else 'unavailable'
+    if set(result) != set('12345'):
+        raise ValueError('ERO daily inventory incomplete')
+    return result
+
+
+def check(url, revision, release_sha):
+    hashes = expected_manifest(release_sha)
+    raw = read(CURRENT+'board.json?v='+hashes['board'])
+    if hashlib.sha256(raw).hexdigest() != hashes['board']:
+        raise ValueError('Browser check board identity mismatch')
+    board = json.loads(raw)
+    if board['revision'] != revision:
+        raise ValueError('Browser check board revision mismatch')
+    ero_expectations(board)
     with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        port=sock.getsockname()[1]
-    binary=shutil.which('chromedriver')
+        sock.bind(('127.0.0.1',0))
+        port = sock.getsockname()[1]
+    binary = shutil.which('chromedriver')
     if not binary:
         raise RuntimeError('ChromeDriver is required for the interactive release check')
-    driver=subprocess.Popen([binary, f'--port={port}'], stdout=subprocess.DEVNULL)
-    endpoint=f'http://127.0.0.1:{port}'
-    def api(path, data=None):
-        body=None if data is None else json.dumps(data).encode()
-        with urlopen(Request(endpoint+path,data=body,headers={'Content-Type':'application/json'}),timeout=45) as response:
+    driver = subprocess.Popen([binary,f'--port={port}'],stdout=subprocess.DEVNULL)
+    endpoint = f'http://127.0.0.1:{port}'
+    def api(path,data=None,method=None):
+        body = None if data is None else json.dumps(data).encode()
+        with urlopen(Request(endpoint+path,data=body,method=method,headers={'Content-Type':'application/json'}),timeout=50) as response:
             return json.load(response)['value']
+    prefix = None
+    downloads = Path(tempfile.mkdtemp(prefix='idss-browser-exports-'))
     try:
-        for _ in range(30):
-            if driver.poll() is not None: raise RuntimeError('ChromeDriver did not start')
+        for _ in range(40):
+            if driver.poll() is not None:
+                raise RuntimeError('ChromeDriver did not start')
             try:
-                if api('/status')['ready']: break
-            except OSError: time.sleep(.2)
-        capabilities={'browserName':'chrome','goog:chromeOptions':{'args':['--headless=new','--no-sandbox','--disable-dev-shm-usage','--window-size=1440,1050']}}
+                if api('/status')['ready']:
+                    break
+            except OSError:
+                time.sleep(.25)
+        options = {'args':['--headless=new','--no-sandbox','--disable-dev-shm-usage','--window-size=1440,1050'], 'prefs': {'download.default_directory':str(downloads),'download.prompt_for_download':False,'download.directory_upgrade':True}}
         if os.environ.get('CHROME_BIN'):
-            capabilities['goog:chromeOptions']['binary']=os.environ['CHROME_BIN']
-        session=api('/session',{'capabilities':{'alwaysMatch':capabilities}})['sessionId']
-        prefix='/session/'+session
-        def js(code):return api(prefix+'/execute/sync',{'script':code,'args':[]})
-        def wait(code,label):
-            for _ in range(48):
-                if js('return !!('+code+')'): return
-                time.sleep(.5)
+            options['binary'] = os.environ['CHROME_BIN']
+        session = api('/session',{'capabilities':{'alwaysMatch':{'browserName':'chrome','pageLoadStrategy':'eager','goog:chromeOptions':options}}})['sessionId']
+        prefix = '/session/'+session
+        def js(code):
+            return api(prefix+'/execute/sync',{'script':code,'args':[]})
+        def wait(expr,label,seconds=30):
+            until = time.monotonic()+seconds
+            while time.monotonic()<until:
+                if js('return !!('+expr+')'):
+                    return
+                time.sleep(.35)
             raise RuntimeError(label+' failed')
-        def snap(name):
-            target=Path('browser-check');target.mkdir(exist_ok=True)
-            (target/(name+'.png')).write_bytes(base64.b64decode(api(prefix+'/screenshot')))
-        def select(id_, value):
-            js(f"const e=document.getElementById({json.dumps(id_)}); e.value={json.dumps(value)}; e.dispatchEvent(new Event('change',{{bubbles:true}}))")
+        def elem(css):
+            return api(prefix+'/element',{'using':'css selector','value':css})
+        def click(css):
+            # Public-source completions re-render the DOM; locate again on
+            # a transient stale/intercepted element rather than fail the edition.
+            for attempt in range(7):
+                try:
+                    api(prefix+'/element/'+elem(css)[ELEMENT]+'/click',{})
+                    return
+                except HTTPError as exc:
+                    issue=exc.read().decode(errors='replace')
+                    if attempt==6 or not any(x in issue for x in ('stale element reference','no such element','element click intercepted','element not interactable')):
+                        raise RuntimeError('Browser click '+css+': '+issue[:400]) from exc
+                    time.sleep(.4)
+        def choose(id_,value):
+            # Browser selection change event; never mutate map or dashboard state directly.
+            selector = '#'+id_+' option[value="'+str(value)+'"]'
+            js('document.querySelector('+json.dumps('#'+id_)+').scrollIntoView({block:"center"})')
+            click(selector)
+            wait('document.querySelector('+json.dumps('#'+id_)+')?.value==='+json.dumps(str(value)),id_+' selection')
         def view(name):
-            js(f"document.querySelector('[data-nav={name}]').click()")
-            wait(f"!document.querySelector('#{name}-view').hidden && document.querySelectorAll('[data-view]:not([hidden])').length===1",name+' view')
-        def click_product(name):
-            if js("return document.querySelector('#board-view').hidden"): view('board')
-            if js(f"return !!document.querySelector('.quick-products [data-product={name}]')"):
-                js(f"document.querySelector('.quick-products [data-product={name}]').click()")
+            click('[data-concept="'+name+'"]')
+            wait('document.body.classList.contains('+json.dumps(name)+') && document.querySelector(\'[data-concept="'+name+'"]\')?.getAttribute("aria-pressed")==="true" && document.querySelector("#atlas")?.clientWidth>0',name+' view')
+        def mode(name):
+            click('.map-mode[data-mode="'+name+'"]')
+            wait('document.querySelector("#atlas")?.dataset.mode==='+json.dumps(name)+' && document.querySelector(\'.map-mode[data-mode="'+name+'"]\')?.getAttribute("aria-pressed")==="true"',name+' map')
+        def snap(name):
+            target=Path('browser-check')
+            target.mkdir(exist_ok=True)
+            (target/(name+'.png')).write_bytes(base64.b64decode(api(prefix+'/screenshot')))
+        identity = (
+            'document.querySelector("#live-status")?.dataset.releaseState==="verified" && '
+            'document.querySelector("#live-status")?.dataset.boardSha==='+json.dumps(hashes['board'])+' && '
+            'document.querySelector("#live-status")?.dataset.revision==='+json.dumps(revision)+' && '
+            'document.querySelector("#live-status")?.dataset.published==='+json.dumps(board['published_at'])+' && '
+            'document.documentElement.dataset.transportSha==='+json.dumps(hashes['transport'])+' && '
+            'document.documentElement.dataset.transportHeaderSha==='+json.dumps(hashes['transport-release'])+' && '
+            'document.documentElement.dataset.transportBoardSha==='+json.dumps(hashes['board'])+' && '
+            'Date.now()-Date.parse(document.documentElement.dataset.transportGenerated)<=22*60000 && '
+            'Date.parse(document.documentElement.dataset.transportGenerated)<=Date.now()+120000')
+        api(prefix+'/url',{'url':url})
+        wait(identity,'Exact weather and transportation release in the browser',90)
+        wait('Number.isFinite(Number(document.querySelector("#live-status")?.dataset.collectorAgeMinutes)) && Math.abs(Number(document.querySelector("#live-status").dataset.collectorAgeMinutes)-Math.max(0,Math.floor((Date.now()-Date.parse('+json.dumps(revision)+'))/60000)))<=1','Visible upstream collector age')
+        wait('[...document.querySelectorAll("#live-status .live-pills span")].some(e=>e.textContent.startsWith("Collector ")&&e.classList.contains(Number(document.querySelector("#live-status").dataset.collectorAgeMinutes)>=10?"degraded":"healthy"))','Collector lag is visibly distinguished')
+        choose('global-scope','US')
+        view('ops')
+        for day,state in ero_expectations(board).items():
+            mode('ero')
+            choose('product-select',day)
+            wait('document.querySelector("#atlas")?.dataset.day==='+json.dumps(day)+' && document.querySelector("#atlas")?.dataset.eroState==='+json.dumps(state)+' && document.querySelector("#atlas")?.dataset.mode==="ero"','ERO Day '+day)
+            if state == 'unavailable':
+                wait('/unavailable|not verified/i.test(document.querySelector("#map-sub")?.textContent+" "+document.querySelector("#map-note")?.textContent)','Unavailable forecast is not represented as no risk for Day '+day)
+            if state == 'none':
+                wait('/no risk/i.test(document.querySelector("#map-note")?.textContent+" "+document.querySelector("#map-status")?.textContent+" "+document.querySelector("#map-sub")?.textContent)','Explicit no-risk display for Day '+day)
+            if day in ('4','5'):
+                snap('ero-day-'+day)
+        assert js('return [...document.querySelectorAll(".map-mode")].map(b=>b.dataset.mode)') == MODES
+        mode('alerts')
+        # The public viewer can obtain a newer independent NWS edition.
+        # Compare its rendered inventory with that actual edition, not the
+        # older ten-minute board. An unavailable direct feed retains the
+        # existing collector-only regression check.
+        alert_board=board
+        alert_mode=js('return document.querySelector("#atlas")?.dataset.alertFeed')
+        if alert_mode == 'direct':
+            for attempt in range(4):
+                edition=js('return document.querySelector("#atlas")?.dataset.alertEdition')
+                direct=api(prefix+'/execute/async',{'script':"const done=arguments[arguments.length-1]; import('./live/review-live.js').then(m=>m.verifiedDirectAlertEdition()).then(done).catch(()=>done(null));",'args':[]})
+                if direct and direct.get('schema')=='nws-direct-v1' and direct.get('source_time')==edition:
+                    alert_board={**board,'sources':{**board['sources'],'alerts':direct},'health':{**board.get('health',{}),'alerts':{'status':'ok'}}}
+                    break
+                time.sleep(2)
             else:
-                if js("return !document.querySelector('#map-settings').open"):
-                    js("document.querySelector('#map-settings summary').click()")
-                select('product',name)
-            wait(f"document.querySelector('#product').value==='{name}'", name+' choice')
-        def browse_group(phone=False):
-            # The live edition may legitimately contain single records only.
-            size=js("""
-                const marks=[...document.querySelectorAll('#atlas [data-point-count]')];
-                const cluster=marks.sort((a,b)=>Number(b.dataset.pointCount)-Number(a.dataset.pointCount))[0];
-                if(!cluster || Number(cluster.dataset.pointCount)<2)return 0;
-                cluster.click();
-                return Number(cluster.dataset.pointCount);
-            """)
-            if not size: return
-            wait("!document.querySelector('#nearby-panel').hidden && document.querySelector('#nearby-panel .nearby-row')", 'Nearby observation list')
-            assert js("return [...document.querySelectorAll('#atlas .idss-glyph-count')].every(b=>b.textContent==='×'+b.closest('[data-point-count]').dataset.pointCount)"), 'Count badges always state the size of the mapped group'
-            assert not js("return !!document.querySelector('#atlas .leaflet-popup')"), 'Selecting a group leaves the map free of a popup'
-            dimensions=js("""
-                const p=document.querySelector('#nearby-panel'), r=p.getBoundingClientRect();
-                const m=document.querySelector('#atlas').getBoundingClientRect();
-                return [r.width,p.scrollWidth-p.clientWidth,p.scrollHeight-p.clientHeight,r.top-m.bottom,r.left-m.right];
-            """)
-            assert dimensions[0]>=300 and max(dimensions[1:3])<=2, ('Readable panel without an internal scrollbar',dimensions)
-            if phone:
-                assert dimensions[3]>=-2 and js("return document.documentElement.scrollWidth<=392"), 'The full-width phone list follows the map'
-            else:
-                assert dimensions[4]>=-2, 'The desktop list docks beside the map'
-            assert js("return document.querySelectorAll('#nearby-panel .nearby-row').length")==min(4,size)
-            if size>4:
-                js("document.querySelector('#nearby-panel [data-action=next]').click()")
-                wait("document.querySelector('.nearby-pager [role=status]').textContent.startsWith('5–')", 'Next page starts with the fifth entry')
-                js("document.querySelector('#nearby-panel [data-action=previous]').click()")
-                wait("document.querySelector('.nearby-pager [role=status]').textContent.startsWith('1–4')", 'Return to first page')
-                js("const e=document.querySelector('#nearby-search'); e.focus();e.value='zzzznoentry';e.dispatchEvent(new Event('input',{bubbles:true}))")
-                assert js("return !document.querySelector('.nearby-row') && document.activeElement.id==='nearby-search' && document.querySelector('.nearby-empty').textContent.includes('No matching')")
-                js("const e=document.querySelector('#nearby-search');e.value='';e.dispatchEvent(new Event('input',{bubbles:true}))")
-            js("document.querySelector('#nearby-panel').scrollIntoView({block:'center'})")
-            snap('nearby-reports-phone' if phone else 'nearby-reports-desktop')
-            chosen=js("const b=document.querySelector('.nearby-row'),k=b.dataset.value;b.click();return k")
-            wait("document.querySelector('.nearby-reading .nearby-fields') && !document.querySelector('.nearby-rows')", 'Selected entry opens its source and measurement')
-            assert js("return document.querySelector('.nearby-fields').textContent.includes('UTC')")
-            js("document.querySelector('#nearby-panel [data-action=back]').click()")
-            assert js("return document.activeElement.dataset.value")==chosen, 'Back returns to the selected report'
-            js("document.querySelector('#nearby-panel').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
-            wait("document.querySelector('#nearby-panel').hidden && document.querySelector('#atlas').contains(document.activeElement)", 'Escape returns focus to the map')
-        api(prefix+'/url', {'url':url})
-        wait("document.querySelector('#atlas.leaflet-container[data-zoom]') && document.querySelector('#impact-strip [data-kpi=exposure]')", 'Geographic map and impact figures')
-        wait("document.querySelector('#winter-layer option[value=wssi_d1]') && document.querySelector('#report-table')", 'Public weather inventory')
-        assert js("return document.title")== 'WPC IDSS and Media Briefing Dashboard'
-        assert js("return document.querySelectorAll('#zoom-in').length===1 && !document.querySelector('#atlas .leaflet-control-zoom')")
-        api(prefix+'/execute/async', {'script':"const done=arguments[arguments.length-1]; import('./assets/release.js').then(m=>m.readRelease('board')).then(b=>{window.qaWeather=b.weather;done(true)},()=>done(false));",'args':[]})
-        wait("window.qaWeather && document.querySelector('[data-testid=idss-states]')", 'Geographic reference')
-        if js("return qaWeather.radar.status==='current' && Date.parse(qaWeather.radar.fresh_until)>Date.now()"):
-            wait("document.querySelector('[data-testid=idss-radar-raster]')?.naturalWidth>0", 'Time-labeled radar image loads in Chrome')
-            if js("return qaWeather.radar.provider?.includes('MRMS') && qaWeather.radar.color_table?.length===15"):
-                wait("document.querySelectorAll('#map-legend .radar-bin').length===15", 'All calibrated reflectivity colors appear on the radar scale')
-        wait("document.querySelector('#focus-headline') && !document.querySelector('#focus-headline').textContent.startsWith('Loading')", 'Opening briefing resolves')
-        def on_screen(selector):
-            return js(f"const r=document.querySelector({json.dumps(selector)}).getBoundingClientRect(); return r.width>0 && r.top>=0 && r.top+30<innerHeight")
-        assert all(on_screen(s) for s in ['#atlas','#focus-headline','#outage-heading','.quick-products','#forecast-previews']), 'Map, current impacts and map product controls share the first screen'
-        if js("return !!document.querySelector('#focus-glance').textContent"):
-            assert on_screen('#focus-glance'), 'Selected measurement on the opening desktop'
-        wait("document.querySelectorAll('.forecast-preview canvas[data-drawn=true]').length===9", 'Five EROs, three WSSI days and MPD plotted')
-        assert js("return document.querySelectorAll('#overview-power [data-code]').length===56 && document.querySelectorAll('.quick-products [data-product]').length===7")
-        assert js("return document.querySelectorAll('#overview-ground .ground-figures>div').length===4 || document.querySelector('#overview-ground').textContent.includes('unavailable')")
-        assert js("return [...document.querySelectorAll('#overview-ground .ground-report')].every(row=>row.querySelector('a[href^=https]'))"), 'Reported ground impacts link to their NWS bulletin'
-        snap('overview-opening')
-        frame_url='https://embed.flightaware.com/commercial/integrated/web/delay_map.rvt'
-        wait("document.querySelector('#overview-flight-map iframe')?.src==="+json.dumps(frame_url),'FlightAware publisher map on Overview')
-        js("window.qaFlightFrame=document.querySelector('#flightaware-frame'); document.querySelector('.flightaware-enlarge').click()")
-        wait("location.hash==='#aviation' && !document.querySelector('[data-impact-pane=aviation]').hidden && document.querySelector('#detail-flight-map iframe')===qaFlightFrame", 'Enlarge opens the aviation map')
-        def flight_map_fits():
-            return js("""
-                const screen=document.querySelector('.flightaware-screen').getBoundingClientRect();
-                const frame=document.querySelector('#flightaware-frame').getBoundingClientRect();
-                return screen.width>0 && Math.abs(frame.width-screen.width)<2 && Math.abs(frame.height-screen.height)<2;
-            """)
-        wait("document.querySelector('#flightaware-frame').getBoundingClientRect().width>590",'Desktop aviation map opens at briefing size')
-        assert flight_map_fits(), 'The entire FlightAware map fits its container'
-        assert js("return document.querySelector('.miserymap-link').href==='https://www.flightaware.com/miserymap/' && document.querySelectorAll('#flightaware-frame').length===1"), 'Full MiseryMap and the single publisher map have distinct destinations'
-        snap('aviation-flightaware')
-        view('board')
-        wait("document.querySelector('#overview-flight-map iframe')===qaFlightFrame",'Overview retains the same FlightAware map')
-        js("document.querySelector('.state-tile[data-code=VA]').click()")
-        wait("document.querySelector('.state-readout').textContent.includes('Virginia')", 'Accessible state outage readout')
-        js("document.querySelector('#overview-county-map').click()")
-        wait("document.querySelector('#product').value==='power' && document.querySelector('#map-power-level').value==='county' && Number(document.querySelector('#atlas').dataset.zoom)>5", 'Selected state drills into its county outage map')
-        js("document.querySelector('.forecast-preview[data-forecast=winter]').click()")
-        wait("document.querySelector('#product').value==='winter' && document.querySelector('#winter-layer').value==='wssi_d1'", 'Winter thumbnail opens matching Day 1 layer')
-        js("document.querySelector('.forecast-preview[data-forecast=mpd]').click()")
-        wait("document.querySelector('#product').value==='mpd'", 'Discussion thumbnail opens MPDs')
-        js("document.querySelector('.forecast-preview[data-forecast=ero1]').click()")
-        wait("document.querySelector('#product').value==='ero1'", 'Rainfall thumbnail opens Day 1 ERO')
-        for day in range(1,6):
-            js(f"document.querySelector('.forecast-preview[data-forecast=ero{day}]').click()")
-            wait(f"document.querySelector('#product').value==='ero{day}' && document.querySelector('#matrix-day').value==='{day}' && document.querySelector('#focus-headline').textContent.includes('Day {day}') && !document.querySelector('#show-reports').checked", f'Day {day} ERO synchronizes forecast, focus and regional matrix')
-        wait("document.querySelectorAll('.regional-table tbody tr').length===10 && document.querySelectorAll('.regional-table [data-metric=power]').length===10 && document.querySelectorAll('.regional-table [data-metric=road]').length===10", 'Ten regional rows with infrastructure information')
-        assert js("return document.querySelector('#camera-monitor-link').href.startsWith('https://script.google.com/a/macros/noaa.gov/') && document.querySelector('#camera-monitor-link').textContent.includes('NOAA sign-in required') && document.querySelector('#road-conditions-link').href==='https://highways.fhwa.dot.gov/traffic-info'")
-        select('exposure-region','VII')
-        wait("document.querySelectorAll('#regional-exposure-forecast button').length===5", 'Regional five-day exposure')
-        js("document.querySelector('[data-region=VII][data-metric=road]').click()")
-        wait("document.querySelector('#product').value==='ground' && document.querySelector('[data-ground-source=Road]').getAttribute('aria-pressed')==='true'", 'Road evidence selects closure reports only')
-        js("document.querySelector('[data-region=VII][data-metric=power]').click()")
-        wait("document.querySelector('#product').value==='power' && document.querySelector('#region').value==='FEMA7'", 'Regional matrix drills into map')
-        js("document.querySelector('#presentation-toggle').click()")
-        wait("document.documentElement.dataset.presentation==='true' && !document.querySelector('#board-view').hidden", 'Presentation mode opens overview')
-        js("document.querySelector('#presentation-toggle').click()")
-        click_product('radar')
-        js("window.scrollTo(0,0)")
-        assert js("return document.querySelectorAll('#impact-strip button[data-kpi]').length===4 && document.querySelector('#impact-strip').getBoundingClientRect().bottom<=document.querySelector('#map-stage').getBoundingClientRect().top")
-        assert js("return document.querySelector('#map-stage').getBoundingClientRect().width/document.querySelector('#weather-spread').getBoundingClientRect().width>.64")
-        assert js("return document.documentElement.dataset.theme==='dark' && !document.querySelector('#map-settings').open")
-        js("document.querySelector('#theme-toggle').click()")
-        wait("document.documentElement.dataset.theme==='light' && document.querySelector('#atlas').dataset.basemap==='light'", 'Sitewide light mode and light geography')
-        snap('briefing-light')
-        api(prefix+'/refresh',{})
-        wait("document.documentElement.dataset.theme==='light' && document.querySelector('#atlas').dataset.basemap==='light' && document.querySelector('#impact-strip .kpi-value')", 'Light appearance persists on reload')
-        js("document.querySelector('#theme-toggle').click()")
-        wait("document.documentElement.dataset.theme==='dark' && document.querySelector('#atlas').dataset.basemap==='dark'",'Sitewide dark mode')
-        wait("document.querySelector('#winter-layer option[value=wssi_d1]')", 'Reloaded data')
-        api(prefix+'/execute/async', {'script':"const done=arguments[arguments.length-1]; import('./assets/release.js').then(m=>m.readRelease('board')).then(b=>{window.qaWeather=b.weather;done(true)},()=>done(false));",'args':[]})
-        js("document.querySelector('#map-settings summary').click()")
-        wait("document.querySelector('#map-settings').open && Number(document.querySelector('#layer-count').textContent)>=1", 'Collapsible layer controls')
-        snap('map-layers')
-        js("document.querySelector('#close-layers').click()")
-        view('products');view('sources')
-        wait("document.querySelector('#weather-source-rows').textContent.includes('NWS winter alerts') && document.querySelector('#sources-table').textContent.includes('72 h')", 'Separate winter bulletins, observations and report archive')
-        print('Displayed source coverage:', js("""
-            return [...document.querySelectorAll('#weather-source-rows tbody tr,#impact-source-rows tbody tr,#sources-table tbody tr')]
-              .map(tr=>tr.cells[0].firstChild.textContent+' / '+tr.cells[1].textContent).join(', ')
-        """),flush=True)
-        flagged=js("return qaWeather.observations?.features?.find(r=>r.verificationStatus==='conflicting' && r.eligibleForBrief===false && r.verificationUrl) || null")
-        if flagged:
-            view('observations')
-            assert flagged['id'] not in js("return [...document.querySelectorAll('#measure-graphics [data-report]')].map(el=>el.dataset.report)")
-            js(f"const e=document.querySelector('#report-search');e.value={json.dumps(flagged['place'])};e.dispatchEvent(new Event('input'))")
-            wait("document.querySelector('#report-table .report-verification a[href^=https]')",'Conflicting observation retains linked source evidence')
-            js("const e=document.querySelector('#report-search');e.value='';e.dispatchEvent(new Event('input'))")
-        view('board')
-        choices=js("return [...document.querySelector('#focus-product').options].filter(o=>o.value).map(o=>o.value)")
-        if choices:
-            wait("document.querySelector('#atlas').dataset.briefingFeatures>0 && document.querySelector('[data-kpi=exposure] .kpi-value') && !document.querySelector('#map-focus-key').hidden", 'Matched briefing footprint and Census estimate')
-            initial=js("return document.querySelector('#focus-product').value")
-            others=[c for c in choices if c!=initial]
-            if others:
-                select('focus-product',others[0])
-                wait("(document.querySelector('#map-focus-key').textContent===document.querySelector('#focus-product').selectedOptions[0].textContent && document.querySelector('#atlas').dataset.briefingFeatures>0) || (/^ero[1-5]$/.test(document.querySelector('#product').value) && document.querySelector('#focus-headline').textContent.includes('Day '+document.querySelector('#product').value.slice(3)))", 'New hazard and map update together')
-                select('focus-product',initial)
-                select('region','CONUS')
-            js("document.querySelector('[data-focus-scope=national]').click()")
-            wait("document.querySelector('#focus-evidence-title').textContent==='Reported nationwide' && document.querySelector('[data-focus-scope=national]').getAttribute('aria-pressed')==='true'", 'National reports carry explicit scope')
-            js("document.querySelector('[data-focus-scope=local]').click()")
-            wait("document.querySelector('#focus-evidence-title').textContent.startsWith('Reported in the') && (document.querySelector('#focus-reports button')||document.querySelector('#focus-report-note').textContent)", 'Geographically scoped observations or a clear empty state')
-            if not js("return !!document.querySelector('#focus-reports button')"):
-                js("document.querySelector('[data-focus-scope=national]').click()")
-            assert js("return !document.querySelector('#focus-copy').disabled")
-        snap('briefing-desktop')
-        for key in ['exposure','aviation','ground','power']:
-            js(f"document.querySelector('[data-kpi={key}]').click()")
-            wait(f"!document.querySelector('#impacts-view').hidden && !document.querySelector('[data-impact-pane={key}]').hidden",key+' card opens its full details')
-            view('board')
-        js("document.querySelector('[data-kpi=power]').click(); document.querySelector('[data-map-product=power]').click()")
-        wait("!document.querySelector('#board-view').hidden && document.querySelector('#product').value==='power'", 'Impact map return')
-        click_product('radar')
-        old = js("return Number(document.querySelector('#atlas').dataset.zoom)")
-        js("document.querySelector('#zoom-in').click()")
-        wait(f"Number(document.querySelector('#atlas').dataset.zoom)>{old}",'Incremental zoom button')
-        assert 0 < js("return Number(document.querySelector('#atlas').dataset.zoom)")-old <= .5
-        old = js("return Number(document.querySelector('#atlas').dataset.zoom)")
-        js("const e=document.querySelector('#atlas'), b=e.getBoundingClientRect();e.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,deltaY:-100,deltaMode:0,clientX:b.left+b.width/2+20,clientY:b.top+b.height/2}));")
-        wait(f"Number(document.querySelector('#atlas').dataset.zoom)>{old}", 'Cursor wheel zoom')
-        assert js("return Number(document.querySelector('#atlas').dataset.zoom)")-old <= .5
-        select('region','AK')
-        wait("Number(document.querySelector('#atlas').dataset.centerLat)>52", 'Alaska geography')
-        select('region','CONUS')
-        click_product('winter')
-        select('winter-layer','winter_alerts')
-        if js("return qaWeather.winter.layers?.find(x=>x.id==='winter_alerts')?.features?.some(f=>Date.parse(f.properties.valid_end)>Date.now())"):
-            wait("document.querySelector('[data-testid=idss-winter-zone]')", 'NWS winter issuance boundaries')
-            print('Rendered archive zones:', js("""
-                const archived=new Set(qaWeather.winter.layers.find(l=>l.id==='winter_alerts').features
-                    .filter(f=>f.properties.geometry_basis==='NWS public forecast zone archive').map(f=>f.properties.ugc));
-                return [...document.querySelectorAll('[data-testid=idss-winter-zone][data-ugc]')]
-                    .filter(el=>archived.has(el.dataset.ugc)).slice(0,3).map(el=>el.getAttribute('aria-label'));
-            """),flush=True)
-        select('winter-layer','wssi_d1')
-        if js("return qaWeather.winter.layers?.find(x=>x.id==='wssi_d1')?.status==='ok'"):
-            wait("document.querySelector('[data-testid=idss-wssi]')", 'Day 1 WSSI contours')
-        snap('winter-weather')
-        click_product('mpd')
-        wait("/discussion|MPD/i.test(document.querySelector('#map-foot').textContent)", 'MPD status, including quiet periods')
-        click_product('observations')
-        assert js("return !document.querySelector('#report-marker-key').hidden && !document.querySelector('#show-report-amounts').checked && !document.querySelector('#atlas .idss-glyph-amount')"), 'Report counts are the default map labels'
-        if js("return qaWeather.observations.features?.length>0"):
-            wait("document.querySelector('[data-testid=idss-report-glyph]')", 'Observation map symbols')
-            js("const e=document.querySelector('#atlas [data-observation-id]'); e.dispatchEvent(new MouseEvent('mouseover',{bubbles:true,clientX:100,clientY:100}));")
-            wait("document.querySelector('[data-testid=idss-geo-tooltip]')?.textContent.includes('UTC')", 'Observation or group time on hover')
-            wait("/local storm report|public information statement|PNS observation/i.test(document.querySelector('[data-testid=idss-geo-tooltip]').textContent)", 'Report source on hover')
-            snap('observation-hover')
-            js("document.querySelector('#show-report-amounts').click()")
-            assert js("return [...document.querySelectorAll('#atlas .idss-glyph-amount')].every(b=>b.closest('[data-point-count]').dataset.pointCount==='1' && /[a-z°]/i.test(b.textContent))"), 'Magnitude labels belong to single measurements with units or a trace'
-            js("document.querySelector('#show-report-amounts').click()")
-            browse_group()
-            js("document.querySelector('[data-map-source=PNS]').click()")
-            wait("document.querySelector('#report-source').value==='PNS' && [...document.querySelectorAll('#atlas [data-observation-id]')].every(e=>!e.getAttribute('aria-label').includes('local storm report'))", 'PNS source selection applies to the map and the observation table')
-            select('map-report-hours','6')
-            wait("document.querySelector('#report-hours').value==='6'", 'Time window agrees on map and observations tab')
-            js("document.querySelector('#weather-point-sources button').click()")
-            select('map-report-hours','48')
-            if js("return qaWeather.observations.features.some(r=>r.sourceType==='PNS')"):
-                view('observations')
-                select('report-source','PNS')
-                wait("document.querySelector('#report-table tbody tr a')?.textContent.includes('PNS')", 'PNS measurement filter and source link')
-                wait("document.querySelectorAll('#report-timing [data-time-bin]').length===12",'Observation time chart')
-                js("Array.from(document.querySelectorAll('[data-time-bin]')).find(b=>Number(b.querySelector('small').textContent)>0).click()")
-                wait("document.querySelector('#report-timing button[aria-pressed=true]') && document.querySelector('#report-table tbody tr')", 'Choose a reporting interval')
-                js("document.querySelector('[data-time-clear]').click()")
-                # A whole page of PNS results can legitimately have place text only.
-                if not js("return !!document.querySelector('#report-table [data-report]')"):
-                    latest=js("return qaWeather.observations.features.filter(r=>Number.isFinite(r.latitude)&&Number.isFinite(r.longitude)&&r.place&&Date.parse(r.observedAt)>Date.now()-48*3600000).sort((a,b)=>Date.parse(b.observedAt)-Date.parse(a.observedAt))[0] || null")
-                    if latest:
-                        select('report-source',latest['sourceType'])
-                        js(f"const e=document.querySelector('#report-search');e.value={json.dumps(latest['place'])};e.dispatchEvent(new Event('input'))")
-                if js("return !!document.querySelector('#report-table [data-report]')"):
-                    js("document.querySelector('#report-table [data-report]').click()")
-                    wait("!document.querySelector('#board-view').hidden && (!document.querySelector('#nearby-panel').hidden || !document.querySelector('#map-detail').hidden)", 'Locate the selected observation')
-                else:
-                    assert js("return document.querySelector('#report-table').textContent.includes('Location text only')"), 'Unlocated observations retain an explicit location status'
-        click_product('power')
-        wait("document.querySelector('#atlas canvas') || /unavailable|unverified/i.test(document.querySelector('#map-foot').textContent)", 'Geographic outage display or explicit source status')
-        select('region','CONUS')
-        snap('utility-outages')
-        js("location.hash='brief'")
-        wait("!document.querySelector('#brief-view').hidden && document.querySelector('#brief-output a[href^=https]')", 'Source-linked media brief')
-        js("document.querySelector('#brief-states').value='FL';document.querySelector('#brief-form').requestSubmit()")
-        wait("document.querySelector('#brief-output').textContent.includes('FL') && !document.querySelector('#form-error').textContent",'State-scoped brief')
-        view('board');click_product('radar')
-        js("window.scrollTo(0,0)")
-        api(prefix+'/goog/cdp/execute', {'cmd':'Emulation.setDeviceMetricsOverride','params':{'width':390,'height':844,'deviceScaleFactor':1,'mobile':True}})
-        wait("!document.querySelector('#board-view').hidden && document.documentElement.scrollWidth<=392 && document.documentElement.clientWidth<=392",'Phone viewport')
-        select('region','CONUS')
-        js("window.scrollTo({top:0,behavior:'instant'})")
-        wait("window.scrollY<=1 && document.querySelector('#atlas').getBoundingClientRect().top>0", 'Phone shows the map below the headline')
-        assert js("return getComputedStyle(document.querySelector('.ero-deck')).order==='0'") and on_screen('#impact-strip') and on_screen('#forecast-previews'), ('Opening phone view shows impact measures and forecast evolution',js("return {y:scrollY,h:innerHeight,kpi:document.querySelector('#impact-strip').getBoundingClientRect().top,forecast:document.querySelector('#forecast-previews').getBoundingClientRect().top}"))
-        js("document.querySelector('#atlas').scrollIntoView({block:'center'})")
-        assert on_screen('#atlas'), 'Interactive map is visible on a phone after scrolling'
-        snap('briefing-phone')
-        js("document.querySelector('.river-monitor [data-map-product=ground]').click()")
-        wait("document.querySelector('#product').value==='ground' && document.querySelector('[data-ground-source=NWPS]').getAttribute('aria-pressed')==='true'", 'Gauge map selects NWPS')
-        assert js("return [...document.querySelectorAll('#atlas [data-point-count]')].filter(e=>Number(e.dataset.pointCount)>1).every(e=>e.getAttribute('aria-label').includes('river gauges'))"), 'Gauge counts name the stations being grouped'
-        click_product('observations')
-        js("document.querySelector('#weather-point-sources button').click()")
-        select('map-report-hours','48')
-        browse_group(phone=True)
-        view('observations')
-        js("document.querySelector('#observations-view a[href=\"#reports-map\"]').click()")
-        wait("location.hash==='#reports-map' && !document.querySelector('#board-view').hidden && document.querySelector('#atlas').dataset.product==='observations' && !document.querySelector('#report-marker-key').hidden", 'Direct storm-report map on a phone')
-        js("location.hash='aviation'")
-        wait("!document.querySelector('[data-impact-pane=aviation]').hidden && document.querySelector('#detail-flight-map iframe')?.getBoundingClientRect().width<390", 'Aviation deep link on a phone')
-        assert flight_map_fits() and js("return document.documentElement.scrollWidth<=392"), 'Phone displays the entire airport map without horizontal scrolling'
-        view('observations')
-        api(prefix+'/refresh',{})
-        wait("!document.querySelector('#observations-view').hidden && document.querySelector('#atlas.leaflet-container[data-zoom]')", 'First visit starts with the map hidden')
-        js("document.querySelector('#observations-view a[href=\"#reports-map\"]').click()")
-        wait("document.querySelector('#atlas').clientWidth>0 && document.querySelector('#atlas').dataset.product==='observations' && Number(document.querySelector('#atlas').dataset.zoom)<6", 'First map opening fits the contiguous U.S.')
-        select('region','WEST')
-        west_zoom=js("return Number(document.querySelector('#atlas').dataset.zoom)")
-        js("document.querySelector('#zoom-in').click()")
-        wait(f"Number(document.querySelector('#atlas').dataset.zoom)>{west_zoom}", 'West region zoom is applied')
-        region_view=js("const d=document.querySelector('#atlas').dataset;return [d.zoom,d.centerLat,d.centerLng]")
-        view('observations')
-        js("document.querySelector('#observations-view a[href=\"#reports-map\"]').click()")
-        wait("document.querySelector('#atlas').clientWidth>0", 'Return to storm reports')
-        assert js("const d=document.querySelector('#atlas').dataset;return [d.zoom,d.centerLat,d.centerLng]")==region_view, 'Later visits keep the chosen zoom and center'
-        print('Verified map and briefing, source-scoped report groups, observations and pagination, quarter-step zoom, radar, winter, MPDs, outages, state brief and phone layout.')
+                raise RuntimeError('Unable to reconcile direct NWS alert edition')
+            assert js('return Number(document.querySelector("#atlas").dataset.alertComplete)>=0 && Number(document.querySelector("#atlas").dataset.alertPartial)>=0')
+        if alert_board.get('health',{}).get('alerts',{}).get('status') in ('ok','current','partial'):
+            # Match the browser's validity window and source IDs, not CAP
+            # bulletin counts (FF.W uses reconciled VTEC events).
+            browser_time = js('return Date.now()')/1000
+            def epoch(value):
+                try: return datetime.fromisoformat(value.replace('Z','+00:00')).timestamp()
+                except (AttributeError,ValueError,TypeError): return float('-inf')
+            def active(a):
+                return epoch(a.get('effective')) <= browser_time < epoch(a.get('expires')) and (not a.get('ends') or epoch(a['ends']) > browser_time)
+            records=[a for a in alert_board['sources']['alerts']['events'] if active(a)]
+            fww=[a for a in records if a.get('unit')=='VTEC warning' and a.get('title')=='Flash Flood Warning']
+            native=[a for a in fww if a.get('geometry') and all(epoch(z.get('effective'))<=browser_time<epoch(z.get('expires')) for z in a.get('segments',[]))]
+            wait('Number(document.querySelector("#atlas")?.dataset.ffwCount)==='+str(len(fww)),'Active FF.W warning inventory')
+            wait('Number(document.querySelector("#atlas")?.dataset.ffwMapped)>='+str(len(native)),'Reconciled FF.W source polygons plotted')
+            if native:
+                wait('document.querySelector("#map-legend").textContent.includes("Flash Flood Warning")','FF.W legend visible')
+            for product in ('Tornado Warning','Severe Thunderstorm Warning','Snow Squall Warning','Flood Warning'):
+                expected=sum(1 for a in records if a.get('title')==product and a.get('geometry') and a.get('unit')=='CAP message')
+                if expected:
+                    wait('JSON.parse(document.querySelector("#atlas").dataset.alertTypes).some(x=>x.title==='+json.dumps(product)+'&&x.mapped>='+str(expected)+')',product+' source polygons plotted')
+
+        assert js('return !document.querySelector("#global-day") && !!document.querySelector("#refresh-all")')
+        for name in MODES:
+            mode(name)
+            if name in ('winter','ero','reports','pns','roads'):
+                wait('document.querySelector("#product-select")?.options.length>0',name+' periods')
+                opts=js('return [...document.querySelector("#product-select").options].map(o=>o.value)')
+                if len(opts)>1:
+                    choose('product-select',{'reports':'all','pns':'ice','roads':'pavement'}.get(name,opts[-1]))
+                    wait('document.querySelector("#atlas")?.dataset.mode==='+json.dumps(name),name+' filter preserves map mode')
+        mode('ero')
+        assert 'qpferd.html' in js('return document.querySelector("#product-links a").href')
+        mode('power')
+        choose('product-select','counties')
+        wait('document.querySelector("#atlas")?.dataset.powerLevel==="county"','County reporting geography')
+        wait('Number(document.querySelector("#atlas")?.dataset.powerFeatures)>0','County boundaries populated')
+        choose('product-select','states')
+        wait('document.querySelector("#atlas")?.dataset.powerLevel==="state"','State reporting geography')
+        mode('heat')
+        wait('["current","unavailable"].includes(document.querySelector("#atlas")?.dataset.heatStatus)','HeatRisk qualified forecast or explicit unavailable state')
+        choose('product-select','prob3')
+        wait('document.querySelector("#map-name").textContent.includes("Probabilistic")','Probability product switch')
+        mode('ero')
+        click('#map-expand')
+        wait('document.querySelector("#map-expand")?.getAttribute("aria-pressed")==="true" && document.body.classList.contains("map-expanded")','Expand map')
+        click('#map-reset')
+        time.sleep(.4)
+        base=js('return {...document.querySelector("#atlas").dataset}')
+        origin=elem('#atlas')
+        api(prefix+'/actions',{'actions':[{'type':'wheel','id':'wheel','actions':[{'type':'scroll','x':0,'y':0,'deltaX':0,'deltaY':-240,'duration':150,'origin':origin}]}]})
+        wait('Number(document.querySelector("#atlas").dataset.zoom)>'+base['zoom'],'Native wheel zoom')
+        zoomed=js('return {...document.querySelector("#atlas").dataset}')
+        api(prefix+'/actions',{'actions':[{'type':'pointer','id':'mouse','parameters':{'pointerType':'mouse'},'actions':[{'type':'pointerMove','duration':100,'origin':origin,'x':0,'y':0},{'type':'pointerDown','button':0},{'type':'pointerMove','duration':450,'origin':'pointer','x':-120,'y':65},{'type':'pointerUp','button':0}]}]})
+        api(prefix+'/actions',method='DELETE')
+        wait('Math.abs(Number(document.querySelector("#atlas").dataset.centerLng)-('+zoomed['centerLng']+'))>0.1','Native map drag')
+        click('#map-reset')
+        wait('Math.abs(Number(document.querySelector("#atlas").dataset.zoom)-'+base['zoom']+')<0.3 && Math.abs(Number(document.querySelector("#atlas").dataset.centerLng)-('+base['centerLng']+'))<0.5','Reset national map extent')
+        click('#map-expand')
+        wait('document.querySelector("#map-expand")?.getAttribute("aria-pressed")==="false"','Collapse map')
+        view('fema')
+        wait('document.querySelectorAll(".matrix tbody tr").length===10 && document.querySelectorAll(".matrix tbody [data-cell]").length===120','Complete 10 × 12 FEMA matrix')
+        keys=js('return [...new Set([...document.querySelectorAll("[data-cell]")].map(e=>e.dataset.cell.split("|")[1]))]')
+        assert keys==COLS, keys
+        choose('matrix-day','4')
+        wait('document.querySelector("#matrix-day").value==="4" && document.querySelector("#atlas").dataset.day==="4"','Shared matrix forecast day')
+        snap('fema-matrix')
+        click('[data-cell="V|power"]')
+        wait('document.querySelector("#details").open && document.querySelector("#cell-map") && /Region V/.test(document.querySelector("#detail-title").textContent)','Regional evidence drawer')
+        click('#cell-map')
+        wait('!document.querySelector("#details").open && document.querySelector("#global-scope").value==="V" && document.querySelector("#atlas").dataset.mode==="power"','Regional map drill-down')
+        view('exec')
+        wait('document.querySelector("#global-scope").value==="V" && document.querySelector("#atlas").dataset.day==="4"','Media view preserves scope and date')
+        view('ops')
+        choose('global-scope','US')
+        choose('global-theme','light')
+        wait('document.body.dataset.theme==="light"','Light theme')
+        choose('global-theme','dark')
+        wait('document.body.dataset.theme==="dark"','Dark theme')
+        wait('document.querySelector(\'a[href="https://www.flightaware.com/miserymap/"]\') && document.querySelector(\'a[href*="flightaware.com/live/cancelled/"]\')','Aviation source access')
+        click('#export')
+        wait('document.querySelector("#details").open && document.querySelectorAll("[data-export]").length===4','Four briefing graphic options')
+        for graphic in ('map','exposure','matrix','power'):
+            click('[data-export="'+graphic+'"]')
+            wait('document.querySelector("#export-result")?.textContent.startsWith("Prepared WPC-IDSS-'+graphic+'-")',graphic+' graphic generation',30)
+            until=time.monotonic()+20
+            while time.monotonic()<until:
+                paths=list(downloads.glob('WPC-IDSS-'+graphic+'-*.png'))
+                if paths and paths[0].stat().st_size>24:
+                    break
+                time.sleep(.25)
+            else: raise RuntimeError(graphic+' PNG download missing')
+            data=paths[0].read_bytes()
+            assert data.startswith(b'\x89PNG\r\n\x1a\n') and int.from_bytes(data[16:20],'big')>0 and int.from_bytes(data[20:24],'big')>0, graphic+' invalid PNG'
+        click('#close-detail')
+        click('#present')
+        wait('document.body.classList.contains("presenting") && document.querySelector("#present").getAttribute("aria-pressed")==="true"','Presentation mode')
+        click('#present')
+        wait('!document.body.classList.contains("presenting")','Exit presentation')
+        snap('operations-desktop')
+        api(prefix+'/goog/cdp/execute',{'cmd':'Emulation.setDeviceMetricsOverride','params':{'width':390,'height':844,'deviceScaleFactor':1,'mobile':True}})
+        wait('document.documentElement.clientWidth<=392 && document.documentElement.scrollWidth<=392','Phone viewport without horizontal overflow')
+        mode('reports')
+        js('document.querySelector("#atlas").scrollIntoView({block:"center"})')
+        wait('document.querySelector("#atlas").getBoundingClientRect().width>250','Phone map visible')
+        snap('operations-phone')
+        view('fema')
+        wait('document.documentElement.scrollWidth<=392 && document.querySelector(".matrix-scroll").scrollWidth>document.querySelector(".matrix-scroll").clientWidth','Contained phone matrix scrolling')
+        view('exec')
+        wait('document.documentElement.scrollWidth<=392','Phone media view')
+        wait(identity,'Exact release remains verified throughout interaction',45)
+        print('PASS: expected four-document release, all five ERO days, 13 layers, mouse zoom/pan/reset, 120 matrix cells, regional drill-down, all three views, themes, presentation, exports and mobile layout.')
     except Exception:
-        if 'prefix' in locals():
-            snap('check-failure')
-            print('Map diagnostic',js("return [location.hash,document.title,document.querySelector('#product')?.value,document.querySelector('#atlas')?.dataset.zoom,document.querySelector('#map-foot')?.textContent,document.querySelector('#map-notice')?.textContent,document.querySelector('#sync-status')?.textContent,document.querySelector('#form-error')?.textContent]"),flush=True)
+        if prefix:
+            try:
+                snap('check-failure')
+                print('Browser diagnostic:',js('return {url:location.href,board:document.querySelector("#live-status")?.dataset,map:document.querySelector("#atlas")?.dataset,transport:document.documentElement.dataset.transportSha}'),flush=True)
+            except Exception:
+                pass
         raise
     finally:
-        driver.terminate();driver.wait(timeout=6)
+        if prefix:
+            try: api(prefix,method='DELETE')
+            except Exception: pass
+        driver.terminate()
+        driver.wait(timeout=6)
+        shutil.rmtree(downloads,ignore_errors=True)
 
 
-if __name__=='__main__':check(sys.argv[1])
-
+if __name__=='__main__':
+    check(*sys.argv[1:])

@@ -37,6 +37,25 @@ class PublicReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'manifest'):
                 read_current('?t=123',digest)
 
+    def test_unified_verifier_requires_four_matching_documents(self):
+        from datetime import datetime, timezone
+        now=datetime.now(timezone.utc).isoformat().replace('+00:00','Z')
+        board=json.dumps(self.board).encode()
+        handoff=b'{"edition":null}'
+        transport=json.dumps({'schema':'wpc-idss-transport-v1','generatedAt':now,'feeds':{}}).encode()
+        header=json.dumps({'schema':'wpc-idss-transport-release-v1','generatedAt':now,'bytes':len(transport),'sha256':hashlib.sha256(transport).hexdigest()}).encode()
+        old=release_manifest({'board.json':board,'handoff.json':handoff})
+        with patch('scripts.verify_pages.read',return_value=old):
+            with self.assertRaisesRegex(ValueError,'incomplete'):
+                read_current('?t=1',hashlib.sha256(old).hexdigest(),require_transport=True)
+        manifest=release_manifest({'board.json':board,'handoff.json':handoff,'transport.json':transport,'transport-release.json':header})
+        digest=hashlib.sha256(manifest).hexdigest()
+        with patch('scripts.verify_pages.read',side_effect=[manifest,board,handoff,transport,header]):
+            self.assertEqual(read_current('?t=1',digest,require_transport=True),self.board)
+        with patch('scripts.verify_pages.read',side_effect=[manifest,board,handoff,transport,header+b' ']):
+            with self.assertRaisesRegex(ValueError,'public transport-release'):
+                read_current('?t=1',digest,require_transport=True)
+
     def test_default_home_and_cached_snapshot_fail_the_public_check(self):
         with self.assertRaisesRegex(ValueError, 'homepage'):
             validate_release(b'<html>Repository README</html>', self.board, self.home, self.revision)
@@ -52,7 +71,11 @@ class PublicReleaseTests(unittest.TestCase):
     def test_wait_for_cache_expiry_only_when_hashes_lag(self, read, sleep, output):
         from pathlib import Path
         root = Path(__file__).resolve().parents[1]
-        read.side_effect = lambda url: (root / ('assets/release.js' if 'release.js?' in url else 'index.html')).read_bytes()
+        from urllib.parse import urlsplit
+        def page_file(url):
+            path=urlsplit(url).path.lstrip('/')
+            return (root / (path or 'index.html')).read_bytes()
+        read.side_effect=page_file
         previous = PendingPublication('previous publication')
         with patch('scripts.verify_pages.read_current', side_effect=[previous]*20 + [self.board]):
             verify('https://example.org/', self.revision, 'hash')

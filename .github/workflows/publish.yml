@@ -38,7 +38,7 @@ jobs:
       - name: Test publication checks
         run: PYTHONPATH=scripts python3 -m unittest discover -s tests
       - name: Check hazard colors and outage geography
-        run: node --test tests/*.test.mjs
+        run: node --test tests/*.test.mjs scripts/test_ero_medium.mjs scripts/test_release_identity.mjs
       - name: Restore the last verified WSSI polygon file
         id: wssi_cache
         uses: actions/cache/restore@v5
@@ -81,6 +81,11 @@ jobs:
         with:
           path: ${{ runner.temp }}/idss-wssi/all-bands-population.json
           key: idss-all-bands-census-v1-${{ steps.snapshot.outputs.full_wssi_key }}
+      - name: Collect reviewed public transportation sidecar
+        if: steps.snapshot.outputs.viewer_fallback != 'true'
+        run: |
+          python3 scripts/collect_transport.py --output-dir _site/data
+          node scripts/test_transport.mjs _site/data --live
       - name: Publish the reviewed current-data pointer in this repo
         if: steps.snapshot.outputs.viewer_fallback != 'true'
         id: current
@@ -135,7 +140,9 @@ jobs:
         if: github.event_name == 'push' || inputs.run_browser_checks
         env:
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
-        run: python3 scripts/check_browser.py "$PAGE_URL"
+          REVISION: ${{ needs.build.outputs.revision }}
+          RELEASE_SHA: ${{ needs.build.outputs.release_sha }}
+        run: python3 -m scripts.check_browser "$PAGE_URL" "$REVISION" "$RELEASE_SHA"
       - uses: actions/upload-artifact@v7
         if: always() && (github.event_name == 'push' || inputs.run_browser_checks)
         with:

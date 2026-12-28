@@ -1,5 +1,7 @@
-"""Verify the deployed viewer and the exact two public documents it loads."""
+"""Verify the deployed viewer and the exact four public documents it loads."""
 import hashlib
+import re
+from datetime import datetime, timezone
 import json
 import sys
 import time
@@ -8,7 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from scripts.publish import SOURCES
+from scripts.publish import SOURCES, validate_transport_release
 from scripts.publish_current import REPO, REF
 
 CURRENT = f'https://raw.githubusercontent.com/{REPO}/{REF.removeprefix("refs/heads/")}/'
@@ -41,17 +43,27 @@ def read(url):
         return response.read()
 
 
-def read_current(query, release_sha):
+def read_current(query, release_sha, require_transport=False):
     manifest = read(CURRENT + 'release.json' + query)
     if hashlib.sha256(manifest).hexdigest() != release_sha:
         raise PendingPublication('The public data manifest has not reached this publication yet')
     hashes = json.loads(manifest)
-    documents = {}
-    for name in ('board', 'handoff'):
+    full = {'board','handoff','transport','transport-release'}
+    if not isinstance(hashes,dict) or set(hashes) not in ([full] if require_transport else [full, {'board','handoff'}]) or any(not isinstance(v,str) or not re.fullmatch(r'[a-f0-9]{64}',v) for v in hashes.values()):
+        raise ValueError('Invalid or incomplete public release manifest')
+    documents, sizes = {}, {}
+    for name in ('board', 'handoff', 'transport', 'transport-release'):
+        if name.startswith('transport') and name not in hashes:
+            continue
         data = read(CURRENT + name + '.json?v=' + hashes[name])
         if hashlib.sha256(data).hexdigest() != hashes[name]:
             raise PendingPublication(f'The public {name} differs from the reviewed data')
         documents[name] = json.loads(data)
+        sizes[name] = len(data)
+    if 'transport' in documents or 'transport-release' in documents:
+        transport = documents.get('transport', {})
+        header = documents.get('transport-release', {})
+        validate_transport_release(header, transport, hashes.get('transport'), sizes.get('transport',0), datetime.now(timezone.utc))
     if not isinstance(documents['handoff'], dict) or set(documents['handoff']) != {'edition'}:
         raise ValueError('Invalid public shift handoff')
     return documents['board']
@@ -72,11 +84,14 @@ def verify(page_url, revision, release_sha):
             html = read(root + query)
             if read(root + 'assets/release.js' + query) != reader:
                 raise ValueError('The public data reader differs from the briefing viewer')
-            board = read_current(query, release_sha)
+            for module in sorted((checkout / 'live').glob('*.js')):
+                if read(root + 'live/' + module.name + query) != module.read_bytes():
+                    raise ValueError('The public briefing module differs: ' + module.name)
+            board = read_current(query, release_sha, require_transport=True)
             validate_release(html, board, expected_html, revision)
             states = ', '.join(f"{name} {board['health'][name]['status']}" for name in sorted(SOURCES))
             print(f"Verified public IDSS revision {revision}, published {board.get('published_at')}. "
-                  f"Board and handoff checksums match. {states}", flush=True)
+                  f"All four public data checksums match. {states}", flush=True)
             return
         except (HTTPError, URLError, OSError, ValueError, KeyError, TypeError) as exc:
             delay = 15 if isinstance(exc, PendingPublication) else 10
